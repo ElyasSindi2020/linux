@@ -21,6 +21,7 @@
 #include <media/v4l2-subdev.h>
 
 #define DW9719_MAX_FOCUS_POS	1023
+#define DW9719_DEFAULT_FOCUS_POS 370
 #define DW9719_CTRL_STEPS	16
 #define DW9719_CTRL_DELAY_US	1000
 
@@ -390,7 +391,8 @@ static int dw9719_init_controls(struct dw9719_device *dw9719)
 
 	dw9719->ctrls.focus = v4l2_ctrl_new_std(&dw9719->ctrls.handler, ops,
 						V4L2_CID_FOCUS_ABSOLUTE, 0,
-						DW9719_MAX_FOCUS_POS, 1, 0);
+						DW9719_MAX_FOCUS_POS, 1,
+						DW9719_DEFAULT_FOCUS_POS);
 
 	if (dw9719->ctrls.handler.error) {
 		dev_err(dw9719->dev, "Error initialising v4l2 ctrls\n");
