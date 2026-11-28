@@ -1034,4 +1034,11 @@ config INPUT_STPMIC1_ONKEY
 	  To compile this driver as a module, choose M here: the
 	  module will be called stpmic1_onkey.
 
+config INPUT_AK09973_SLIDER
+	tristate "AKM AK09973 Hall sensor alert slider"
+	depends on I2C
+	help
+	  Interrupt-driven three-position alert slider of the OnePlus 12R,
+	  reported as ABS_SND_PROFILE.
+
 endif

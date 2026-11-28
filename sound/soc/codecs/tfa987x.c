@@ -14,10 +14,12 @@
  */
 
 #include <linux/bitfield.h>
+#include <linux/cleanup.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
@@ -79,12 +81,68 @@ static const struct reg_sequence tfa9873_b0_init[] = {
 	{ 0xd5, 0x004d },
 };
 
+/*
+ * "Amp Switch" lets userspace silence one amplifier of a pair that shares a
+ * frame, e.g. to play a call on the earpiece amplifier only. The amplifier
+ * runs (AMPE) only while its stream is unmuted and the switch is on.
+ */
+struct tfa987x {
+	struct mutex lock;	/* protects enabled and playing */
+	bool enabled;
+	bool playing;
+};
+
+static int tfa987x_update_amp(struct snd_soc_component *component, struct tfa987x *tfa)
+{
+	return snd_soc_component_update_bits(component, TFA987X_SYS_CTRL0,
+					     TFA987X_SYS_CTRL0_AMPE,
+					     tfa->playing && tfa->enabled ?
+					     TFA987X_SYS_CTRL0_AMPE : 0);
+}
+
 static int tfa987x_mute_stream(struct snd_soc_dai *dai, int mute, int stream)
 {
-	return snd_soc_component_update_bits(dai->component, TFA987X_SYS_CTRL0,
-					     TFA987X_SYS_CTRL0_AMPE,
-					     mute ? 0 : TFA987X_SYS_CTRL0_AMPE);
+	struct snd_soc_component *component = dai->component;
+	struct tfa987x *tfa = snd_soc_component_get_drvdata(component);
+	int ret;
+
+	guard(mutex)(&tfa->lock);
+	tfa->playing = !mute;
+	ret = tfa987x_update_amp(component, tfa);
+	return ret < 0 ? ret : 0;
 }
+
+static int tfa987x_amp_switch_get(struct snd_kcontrol *kcontrol,
+				  struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct tfa987x *tfa = snd_soc_component_get_drvdata(component);
+
+	guard(mutex)(&tfa->lock);
+	ucontrol->value.integer.value[0] = tfa->enabled;
+	return 0;
+}
+
+static int tfa987x_amp_switch_put(struct snd_kcontrol *kcontrol,
+				  struct snd_ctl_elem_value *ucontrol)
+{
+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
+	struct tfa987x *tfa = snd_soc_component_get_drvdata(component);
+	bool enabled = !!ucontrol->value.integer.value[0];
+	int ret;
+
+	guard(mutex)(&tfa->lock);
+	if (tfa->enabled == enabled)
+		return 0;
+	tfa->enabled = enabled;
+	ret = tfa987x_update_amp(component, tfa);
+	return ret < 0 ? ret : 1;
+}
+
+static const struct snd_kcontrol_new tfa987x_controls[] = {
+	SOC_SINGLE_BOOL_EXT("Amp Switch", 0, tfa987x_amp_switch_get,
+			    tfa987x_amp_switch_put),
+};
 
 static const struct snd_soc_dapm_widget tfa987x_dapm_widgets[] = {
 	SND_SOC_DAPM_OUTPUT("Speaker"),
@@ -97,6 +155,8 @@ static const struct snd_soc_dapm_route tfa987x_dapm_routes[] = {
 };
 
 static const struct snd_soc_component_driver tfa987x_component = {
+	.controls		= tfa987x_controls,
+	.num_controls		= ARRAY_SIZE(tfa987x_controls),
 	.dapm_widgets		= tfa987x_dapm_widgets,
 	.num_dapm_widgets	= ARRAY_SIZE(tfa987x_dapm_widgets),
 	.dapm_routes		= tfa987x_dapm_routes,
@@ -134,9 +194,19 @@ static int tfa987x_i2c_probe(struct i2c_client *i2c)
 	struct device *dev = &i2c->dev;
 	struct gpio_desc *reset;
 	struct regmap *regmap;
+	struct tfa987x *tfa;
 	unsigned int rev;
 	u32 slot = 0;
 	int ret;
+
+	tfa = devm_kzalloc(dev, sizeof(*tfa), GFP_KERNEL);
+	if (!tfa)
+		return -ENOMEM;
+	ret = devm_mutex_init(dev, &tfa->lock);
+	if (ret)
+		return ret;
+	tfa->enabled = true;
+	i2c_set_clientdata(i2c, tfa);
 
 	ret = devm_regulator_get_enable(dev, "vddd");
 	if (ret)

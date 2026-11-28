@@ -68,7 +68,7 @@
 	};
 
 	chosen {
-		bootargs = "rdinit=/init panic=0 loglevel=7 log_buf_len=2M bootconfig";
+		bootargs = "panic=0 quiet loglevel=3 splash vt.global_cursor_default=0 log_buf_len=2M bootconfig fbcon=font:TER16x32";
 
 		fdt-handoff {
 			stock-compatible = "qcom,kalama";
@@ -491,6 +491,9 @@
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-allow-set-load;
+			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+						   RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l2b_3p0: ldo2 {
@@ -498,6 +501,9 @@
 			regulator-min-microvolt = <3008000>;
 			regulator-max-microvolt = <3008000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-allow-set-load;
+			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+						   RPMH_REGULATOR_MODE_HPM>;
 		};
 
 		vreg_l4b_1p8: ldo4 {
@@ -745,7 +751,7 @@
 
 		vreg_s2g_0p8: smps2 {
 			regulator-name = "vreg_s2g_0p8";
-			regulator-min-microvolt = <500000>;
+			regulator-min-microvolt = <800000>;
 			regulator-max-microvolt = <1036000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
@@ -759,7 +765,7 @@
 
 		vreg_s5g_0p8: smps5 {
 			regulator-name = "vreg_s5g_0p8";
-			regulator-min-microvolt = <500000>;
+			regulator-min-microvolt = <800000>;
 			regulator-max-microvolt = <1004000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
@@ -998,7 +1004,7 @@
 
 		lens-focus = <&vcm_main>;
 		orientation = <1>;
-		rotation = <90>;
+		rotation = <270>;
 
 		port {
 			cam_main_ep: endpoint {
@@ -1033,7 +1039,7 @@
 		dovdd-supply = <&vreg_l10b_1p8>;
 
 		orientation = <1>;
-		rotation = <90>;
+		rotation = <270>;
 
 		port {
 			cam_ultrawide_ep: endpoint {
@@ -1138,6 +1144,33 @@
 		compatible = "ti,bq28z610";
 		reg = <0x55>;
 		monitored-battery = <&bat>;
+	};
+};
+
+&spi11 {
+	status = "okay";
+
+	ir-led@0 {
+		compatible = "ir-spi-led";
+		irda_regulator-supply = <&vreg_l9b_3p3>;
+		reg = <0>;
+		spi-max-frequency = <5000000>;
+		duty-cycle = /bits/ 8 <33>;
+	};
+};
+
+&i2c9 {
+	status = "okay";
+	clock-frequency = <400000>;
+
+	alert-slider@10 {
+		compatible = "asahi-kasei,ak09973";
+		reg = <0x10>;
+		interrupts-extended = <&tlmm 17 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-0 = <&alert_slider_int>;
+		pinctrl-names = "default";
+		vdd-supply = <&vreg_l2b_3p0>;
+		vio-supply = <&vreg_l1b_1p8>;
 	};
 };
 
@@ -1490,7 +1523,7 @@
 		};
 
 		sw-ctrl-pins {
-			pins = "gpio82";
+			pins = "gpio83";
 			function = "gpio";
 			bias-pull-down;
 		};
@@ -1638,8 +1671,14 @@
 	wlan_en: wlan-en-state {
 		pins = "gpio80";
 		function = "gpio";
-		drive-strength = <8>;
+		drive-strength = <16>;
 		bias-pull-down;
+	};
+
+	alert_slider_int: alert-slider-int-state {
+		pins = "gpio17";
+		function = "gpio";
+		bias-pull-up;
 	};
 };
 
