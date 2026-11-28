@@ -122,6 +122,24 @@ patternProperties:
           sustainable power of a 4-inch phone is typically 2000mW, while on a
           10-inch tablet is around 4500mW.
 
+      thermal-governor:
+        $ref: /schemas/types.yaml#/definitions/string
+        enum: [ step_wise, power_allocator, fair_share, bang_bang, user_space ]
+        description:
+          The thermal governor the zone's trips and sustainable power are
+          tuned for, such as power_allocator for a zone with a switch-on
+          and a control trip. Without it the zone uses the kernel's default
+          governor.
+
+      integral-cutoff:
+        $ref: /schemas/types.yaml#/definitions/uint32
+        description:
+          For the power_allocator governor, in millicelsius: the integral
+          term accumulates while the temperature is less than this far below
+          the control trip, and always above it. Without it the integral only
+          ever accumulates above the control trip, so it can lower the budget
+          but never raise it again.
+
       trips:
         type: object
         description:

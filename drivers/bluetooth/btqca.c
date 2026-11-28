@@ -7,11 +7,18 @@
 #include <linux/module.h>
 #include <linux/firmware.h>
 #include <linux/vmalloc.h>
+#include <linux/of.h>
 
 #include <net/bluetooth/bluetooth.h>
 #include <net/bluetooth/hci_core.h>
 
 #include "btqca.h"
+
+static bool pad4_factory_nvm;
+module_param(pad4_factory_nvm, bool, 0400);
+MODULE_PARM_DESC(pad4_factory_nvm, "Use exact-factory new NVM transport format on OnePlus iceland");
+
+#include "pad4_nvm_format.h"
 
 int qca_read_soc_version(struct hci_dev *hdev, struct qca_btsoc_version *ver,
 			 enum qca_btsoc_type soc_type)
@@ -302,6 +309,8 @@ static int qca_tlv_check_data(struct hci_dev *hdev,
 	struct tlv_type_nvm *tlv_nvm;
 	uint8_t nvm_baud_rate = config->user_baud_rate;
 	u8 type;
+	bool pad4_nvm = pad4_factory_nvm && soc_type == QCA_WCN7860 &&
+		of_machine_is_compatible("oneplus,iceland");
 
 	config->dnld_mode = QCA_SKIP_EVT_NONE;
 	config->dnld_type = QCA_SKIP_EVT_NONE;
@@ -405,6 +414,18 @@ static int qca_tlv_check_data(struct hci_dev *hdev,
 			if (length < idx + sizeof(struct tlv_type_nvm) + tag_len)
 				return -EINVAL;
 
+			if (pad4_nvm && (tag_id == EDL_TAG_ID_HCI ||
+					 tag_id == EDL_TAG_ID_DEEP_SLEEP)) {
+				int ret = pad4_nvm_transport_tag(tag_id, tlv_nvm->data,
+							 tag_len, nvm_baud_rate);
+
+				if (ret)
+					return ret;
+				bt_dev_info(hdev, "Pad4 factory Bluetooth NVM tag %u", tag_id);
+				idx += sizeof(struct tlv_type_nvm) + tag_len;
+				continue;
+			}
+
 			/* Update NVM tags as needed */
 			switch (tag_id) {
 			case EDL_TAG_ID_BD_ADDR:
@@ -421,9 +442,11 @@ static int qca_tlv_check_data(struct hci_dev *hdev,
 
 				/* HCI transport layer parameters
 				 * enabling software inband sleep
-				 * onto controller side.
+				 * onto controller side, unless the
+				 * board runs without it.
 				 */
-				tlv_nvm->data[0] |= 0x80;
+				if (!config->no_ibs)
+					tlv_nvm->data[0] |= 0x80;
 
 				/* UART Baud Rate */
 				if (soc_type == QCA_WCN3950 ||
@@ -749,9 +772,10 @@ static void qca_get_nvm_name_by_board(char *fwname, size_t max_size,
 
 int qca_uart_setup(struct hci_dev *hdev, uint8_t baudrate,
 		   enum qca_btsoc_type soc_type, struct qca_btsoc_version ver,
-		   const char *firmware_name, const char *rampatch_name)
+		   const char *firmware_name, const char *rampatch_name,
+		   bool no_ibs)
 {
-	struct qca_fw_config config = {};
+	struct qca_fw_config config = { .no_ibs = no_ibs };
 	const char *variant = "";
 	int err;
 	u8 rom_ver = 0;
@@ -827,6 +851,11 @@ int qca_uart_setup(struct hci_dev *hdev, uint8_t baudrate,
 			snprintf(config.fwname, sizeof(config.fwname),
 				 "qca/hmtbtfw%02x.tlv", rom_ver);
 			break;
+		case QCA_WCN7860:
+			config.type = ELF_TYPE_PATCH;
+			snprintf(config.fwname, sizeof(config.fwname),
+				 "qca/gngbtfw%02x.mbn", rom_ver);
+			break;
 		default:
 			snprintf(config.fwname, sizeof(config.fwname),
 				 "qca/rampatch_%08x.bin", soc_ver);
@@ -860,7 +889,7 @@ int qca_uart_setup(struct hci_dev *hdev, uint8_t baudrate,
 	/* Give the controller some time to get ready to receive the NVM */
 	msleep(10);
 
-	if (soc_type == QCA_QCA2066 || soc_type == QCA_WCN7850)
+	if (soc_type == QCA_QCA2066 || soc_type == QCA_WCN7850 || soc_type == QCA_WCN7860)
 		qca_read_fw_board_id(hdev, &boardid);
 
 	/* Download NVM configuration */
@@ -921,6 +950,10 @@ int qca_uart_setup(struct hci_dev *hdev, uint8_t baudrate,
 			qca_get_nvm_name_by_board(config.fwname, sizeof(config.fwname),
 				 "hmtnv", soc_type, ver, rom_ver, boardid);
 			break;
+		case QCA_WCN7860:
+			qca_get_nvm_name_by_board(config.fwname, sizeof(config.fwname),
+				 "gngbtnv", soc_type, ver, rom_ver, boardid);
+			break;
 		default:
 			snprintf(config.fwname, sizeof(config.fwname),
 				 "qca/nvm_%08x.bin", soc_ver);
@@ -947,6 +980,7 @@ int qca_uart_setup(struct hci_dev *hdev, uint8_t baudrate,
 	case QCA_WCN6750:
 	case QCA_WCN6855:
 	case QCA_WCN7850:
+	case QCA_WCN7860:
 		err = qca_disable_soc_logging(hdev);
 		if (err < 0)
 			return err;
@@ -984,6 +1018,7 @@ int qca_uart_setup(struct hci_dev *hdev, uint8_t baudrate,
 	case QCA_WCN6750:
 	case QCA_WCN6855:
 	case QCA_WCN7850:
+	case QCA_WCN7860:
 		/* get fw build info */
 		err = qca_read_fw_build_info(hdev);
 		if (err < 0)

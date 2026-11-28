@@ -81,6 +81,7 @@ properties:
 
       - items:
           - enum:
+              - motorola,roadstr
               - qcom,eliza-mtp
           - const: qcom,eliza
 
@@ -171,8 +172,11 @@ properties:
 
       - items:
           - enum:
+              - nubia,nx809j
+              - oneplus,iceland
               - qcom,kaanapali-mtp
               - qcom,kaanapali-qrd
+              - xiaomi,pudding
           - const: qcom,kaanapali
 
       - items:
@@ -1080,6 +1084,7 @@ properties:
       - items:
           - enum:
               - fairphone,fp4
+              - samsung,gts7xllite
           - const: qcom,sm7225
 
       - items:
@@ -1131,6 +1136,7 @@ properties:
 
       - items:
           - enum:
+              - oneplus,aston
               - qcom,sm8550-hdk
               - qcom,sm8550-mtp
               - qcom,sm8550-qrd
@@ -1168,6 +1174,7 @@ properties:
 
       - items:
           - enum:
+              - oneplus,erhai
               - qcom,sm8750-mtp
               - qcom,sm8750-qrd
           - const: qcom,sm8750

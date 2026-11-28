@@ -156,6 +156,7 @@ enum ath12k_hw_rev {
 	ATH12K_HW_QCN9274_HW20,
 	ATH12K_HW_WCN7850_HW20,
 	ATH12K_HW_IPQ5332_HW10,
+	ATH12K_HW_WCN7860_HW20,
 	ATH12K_HW_QCC2072_HW10,
 	ATH12K_HW_IPQ5424_HW10,
 };
@@ -944,6 +945,10 @@ enum ath12k_device_family {
 /* Master structure to hold the hw data which may be used in core module */
 struct ath12k_base {
 	enum ath12k_hw_rev hw_rev;
+	/* Userspace keeps station power save off, see power_save_allowed. */
+	bool power_save_blocked;
+	/* The host holds the link through suspend (Qualcomm PCIe DRV). */
+	bool suspend_keeps_link;
 	struct platform_device *pdev;
 	struct device *dev;
 	struct ath12k_qmi qmi;
@@ -1270,6 +1275,8 @@ int ath12k_core_resume_early(struct ath12k_base *ab);
 int ath12k_core_resume(struct ath12k_base *ab);
 int ath12k_core_suspend(struct ath12k_base *ab);
 int ath12k_core_suspend_late(struct ath12k_base *ab);
+bool ath12k_core_wow_suspended(struct ath12k_base *ab);
+extern int ath12k_wow_flags, ath12k_wow_d0; /* DRV-DEBUG */
 void ath12k_core_hw_group_unassign(struct ath12k_base *ab);
 u8 ath12k_get_num_partner_link(struct ath12k *ar);
 

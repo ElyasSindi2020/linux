@@ -218,7 +218,7 @@ static const char * const wcd939x_supplies[] = {
 
 static const SNDRV_CTL_TLVD_DECLARE_DB_MINMAX(ear_pa_gain, 600, -1800);
 static const DECLARE_TLV_DB_SCALE(line_gain, 0, 7, 1);
-static const DECLARE_TLV_DB_SCALE(analog_gain, 0, 25, 1);
+static const DECLARE_TLV_DB_SCALE(analog_gain, 0, 150, 0);
 
 static const struct wcd_mbhc_field wcd_mbhc_fields[WCD_MBHC_REG_FUNC_MAX] = {
 	WCD_MBHC_FIELD(WCD_MBHC_L_DET_EN, WCD939X_ANA_MBHC_MECH, 0x80),
@@ -2033,26 +2033,49 @@ static const struct zdet_param wcd939x_mbhc_zdet_param = {
 	.btn7 = 0x78,
 };
 
+/*
+ * One field of an MBHC result register, with the read error checked: the
+ * result registers are volatile and cannot be read while the TX device is
+ * suspended or not attached.
+ */
+static bool wcd939x_mbhc_read_result(struct snd_soc_component *component,
+				     unsigned int reg, unsigned int mask, int *val)
+{
+	struct wcd939x_priv *wcd939x = dev_get_drvdata(component->dev);
+	unsigned int v;
+
+	if (regmap_read(wcd939x->regmap, reg, &v)) {
+		dev_warn_ratelimited(component->dev,
+				     "MBHC result unreadable, impedance measurement stopped\n");
+		return false;
+	}
+	*val = (v & mask) >> __ffs(mask);
+	return true;
+}
+
 static void wcd939x_mbhc_get_result_params(struct snd_soc_component *component,
 					   int32_t *zdet)
 {
 	const struct zdet_param *zdet_param = &wcd939x_mbhc_zdet_param;
 	s32 x1, d1, denom;
-	int val;
+	int val, lsb, msb;
 	s16 c1;
 	int i;
 
 	snd_soc_component_write_field(component, WCD939X_ANA_MBHC_ZDET,
 				      WCD939X_MBHC_ZDET_ZDET_CHG_EN, true);
 	for (i = 0; i < WCD939X_ZDET_NUM_MEASUREMENTS; i++) {
-		val = snd_soc_component_read_field(component, WCD939X_ANA_MBHC_RESULT_2,
-						   WCD939X_MBHC_RESULT_2_Z_RESULT_MSB);
+		if (!wcd939x_mbhc_read_result(component, WCD939X_ANA_MBHC_RESULT_2,
+					      WCD939X_MBHC_RESULT_2_Z_RESULT_MSB, &val))
+			goto unreadable;
 		if (val & BIT(7))
 			break;
 	}
 	val = val << 8;
-	val |= snd_soc_component_read_field(component, WCD939X_ANA_MBHC_RESULT_1,
-					    WCD939X_MBHC_RESULT_1_Z_RESULT_LSB);
+	if (!wcd939x_mbhc_read_result(component, WCD939X_ANA_MBHC_RESULT_1,
+				      WCD939X_MBHC_RESULT_1_Z_RESULT_LSB, &lsb))
+		goto unreadable;
+	val |= lsb;
 	snd_soc_component_write_field(component, WCD939X_ANA_MBHC_ZDET,
 				      WCD939X_MBHC_ZDET_ZDET_CHG_EN, false);
 	x1 = WCD939X_MBHC_GET_X1(val);
@@ -2081,15 +2104,22 @@ static void wcd939x_mbhc_get_result_params(struct snd_soc_component *component,
 ramp_down:
 	i = 0;
 	while (x1) {
-		val = snd_soc_component_read_field(component, WCD939X_ANA_MBHC_RESULT_1,
-						   WCD939X_MBHC_RESULT_1_Z_RESULT_LSB) << 8;
-		val |= snd_soc_component_read_field(component, WCD939X_ANA_MBHC_RESULT_2,
-						    WCD939X_MBHC_RESULT_2_Z_RESULT_MSB);
+		if (!wcd939x_mbhc_read_result(component, WCD939X_ANA_MBHC_RESULT_1,
+					      WCD939X_MBHC_RESULT_1_Z_RESULT_LSB, &lsb) ||
+		    !wcd939x_mbhc_read_result(component, WCD939X_ANA_MBHC_RESULT_2,
+					      WCD939X_MBHC_RESULT_2_Z_RESULT_MSB, &msb))
+			break;
+		val = (lsb << 8) | msb;
 		x1 = WCD939X_MBHC_GET_X1(val);
 		i++;
 		if (i == WCD939X_ZDET_NUM_MEASUREMENTS)
 			break;
 	}
+	return;
+
+unreadable:
+	snd_soc_component_write_field(component, WCD939X_ANA_MBHC_ZDET,
+				      WCD939X_MBHC_ZDET_ZDET_CHG_EN, false);
 }
 
 static void wcd939x_mbhc_zdet_ramp(struct snd_soc_component *component,
@@ -2159,14 +2189,25 @@ static void wcd939x_wcd_mbhc_qfuse_cal(struct snd_soc_component *component,
 		*z_val = ((*z_val) * 10000) / q1_cal;
 }
 
-static void wcd939x_wcd_mbhc_calc_impedance(struct snd_soc_component *component,
-					    u32 *zl, uint32_t *zr)
+static void __wcd939x_wcd_mbhc_calc_impedance(struct snd_soc_component *component,
+					      u32 *zl, uint32_t *zr)
 {
 	struct wcd939x_priv *wcd939x = dev_get_drvdata(component->dev);
 	unsigned int reg0, reg1, reg2, reg3, reg4;
 	int z_mono, z_diff1, z_diff2;
 	bool is_fsm_disable = false;
 	s32 z1l, z1r, z1ls;
+
+	/*
+	 * The result registers are volatile: while the TX device is
+	 * suspended or not attached the regmap is cache-only and every read
+	 * fails, which would run the measurement loops to their limits.
+	 */
+	if (regmap_read(wcd939x->regmap, WCD939X_ANA_MBHC_RESULT_2, &reg0)) {
+		dev_dbg(component->dev, "impedance not measured: MBHC result unreadable\n");
+		*zl = *zr = 0;
+		return;
+	}
 
 	reg0 = snd_soc_component_read(component, WCD939X_ANA_MBHC_BTN5);
 	reg1 = snd_soc_component_read(component, WCD939X_ANA_MBHC_BTN6);
@@ -2298,6 +2339,30 @@ zdet_complete:
 	if (is_fsm_disable)
 		snd_soc_component_write_field(component, WCD939X_ANA_MBHC_ELECT,
 					      WCD939X_MBHC_ELECT_FSM_EN, true);
+}
+
+/*
+ * The measurement reads volatile result registers through the TX device's
+ * regmap: keep that device resumed for all of it. The codec's own runtime-PM
+ * reference does not pin it when the codec is already active.
+ */
+static void wcd939x_wcd_mbhc_calc_impedance(struct snd_soc_component *component,
+					    u32 *zl, uint32_t *zr)
+{
+	struct wcd939x_priv *wcd939x = dev_get_drvdata(component->dev);
+	int ret;
+
+	ret = pm_runtime_resume_and_get(wcd939x->txdev);
+	if (ret < 0 && ret != -EACCES) {
+		dev_dbg(component->dev, "impedance not measured: TX device not resumed (%d)\n", ret);
+		*zl = *zr = 0;
+		return;
+	}
+
+	__wcd939x_wcd_mbhc_calc_impedance(component, zl, zr);
+
+	if (ret >= 0)
+		pm_runtime_put_autosuspend(wcd939x->txdev);
 }
 
 static void wcd939x_mbhc_gnd_det_ctrl(struct snd_soc_component *component,
@@ -3139,7 +3204,7 @@ static int wcd939x_typec_mux_set(struct typec_mux_dev *mux,
 	unsigned int previous_mode = wcd939x->typec_mode;
 
 	if (!wcd939x->wcd_mbhc)
-		return -EINVAL;
+		return 0;
 
 	if (wcd939x->typec_mode != state->mode) {
 		wcd939x->typec_mode = state->mode;
@@ -3222,10 +3287,10 @@ static int wcd939x_populate_dt_data(struct wcd939x_priv *wcd939x, struct device 
 
 static int wcd939x_reset(struct wcd939x_priv *wcd939x)
 {
-	gpiod_set_value(wcd939x->reset_gpio, 1);
+	gpiod_set_value_cansleep(wcd939x->reset_gpio, 1);
 	/* 20us sleep required after pulling the reset gpio to LOW */
 	usleep_range(20, 30);
-	gpiod_set_value(wcd939x->reset_gpio, 0);
+	gpiod_set_value_cansleep(wcd939x->reset_gpio, 0);
 	/* 20us sleep required after pulling the reset gpio to HIGH */
 	usleep_range(20, 30);
 
@@ -3551,10 +3616,8 @@ static int wcd939x_probe(struct platform_device *pdev)
 	wcd939x->common.max_bias = 4;
 
 	ret = wcd939x_populate_dt_data(wcd939x, dev);
-	if (ret) {
-		dev_err(dev, "%s: Fail to obtain platform data\n", __func__);
-		return -EINVAL;
-	}
+	if (ret)
+		return ret;
 
 	ret = wcd939x_add_typec(wcd939x, dev);
 	if (ret)

@@ -117,6 +117,8 @@ struct a6xx_gpu {
 	void *htw_llc_slice;
 	bool have_mmu500;
 	bool hung;
+	/* The GPU interrupt is disabled across an A8xx slumber */
+	bool irq_quiesced;
 
 	u32 cached_aperture;
 	spinlock_t aperture_lock;
@@ -275,6 +277,7 @@ int a6xx_gmu_wait_for_idle(struct a6xx_gmu *gmu);
 
 bool a6xx_gmu_isidle(struct a6xx_gmu *gmu);
 
+bool a6xx_gmu_wait_fault_coredump(struct a6xx_gpu *a6xx_gpu);
 int a6xx_gmu_set_oob(struct a6xx_gmu *gmu, enum a6xx_gmu_oob_state state);
 void a6xx_gmu_clear_oob(struct a6xx_gmu *gmu, enum a6xx_gmu_oob_state state);
 

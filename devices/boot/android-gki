@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0
+"""Writes a boot or init_boot image for the GKI boot chain: Android 13 and
+later, and with --ramdisk devices launched with Android 12, which have no
+init_boot partition.
+
+The device's own stock image of the partition is the template: its version 4
+header, partition size, AVB salt and properties are kept, and only the
+payload changes, the kernel for boot or the ramdisk for init_boot. The
+image gets an unsigned AVB hash footer, as the stock GKI images have. A
+template that the vendor signed (Nubia signs boot with its own key) loses
+that signature, which an unlocked bootloader accepts.
+Needs avbtool and unpack_bootimg, and lz4 for --lz4.
+
+Usage: devices/boot/android-gki boot|init_boot TEMPLATE PAYLOAD OUTPUT [EVIDENCE]
+           [--lz4] [--ramdisk RAMDISK] [--tail TAIL]
+
+EVIDENCE, when given, is a directory that receives the avbtool
+verification, the unpacked header and the unpacked image.
+
+--lz4, for boot, writes the kernel as legacy LZ4, for a bootloader that
+takes it the way its stock image carries it (the Pixel 6's). The template's
+kernel must be legacy LZ4 too.
+
+RAMDISK, for boot, is the ramdisk of a device that has no init_boot
+partition. It replaces the template's own and follows the kernel, at the next
+page.
+
+TAIL, for boot, is a filesystem image written right after the kernel, or the
+ramdisk if there is one, at the next page. The bootloader loads only what the
+header lists and never reads it; Linux mounts it in place from the partition.
+"""
+import hashlib
+import json
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+
+PAGE = 4096
+# Version 4 header offsets: the kernel and ramdisk sizes, the header
+# version and the boot signature size.
+KERNEL_SIZE, RAMDISK_SIZE, HEADER_VERSION, SIGNATURE_SIZE = 8, 12, 40, 1580
+LEGACY_LZ4 = b'\x02\x21\x4c\x18'
+
+
+def run(*args):
+    return subprocess.run(list(map(str, args)), check=True, capture_output=True).stdout
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def main():
+    args = sys.argv[1:]
+    lz4 = '--lz4' in args
+    if lz4:
+        args.remove('--lz4')
+    extra = {}
+    for option in ('--ramdisk', '--tail'):
+        if option in args:
+            at = args.index(option)
+            extra[option] = Path(args[at + 1]).read_bytes()
+            del args[at:at + 2]
+    ramdisk, tail = extra.get('--ramdisk'), extra.get('--tail', b'')
+    if len(args) not in (4, 5) or args[0] not in ('boot', 'init_boot') or (
+            (tail or ramdisk is not None or lz4) and args[0] != 'boot'):
+        sys.exit(__doc__)
+    assert len(tail) % PAGE == 0, 'tail is not a whole number of pages'
+    partition, template, payload, output = args[0], *map(Path, args[1:4])
+    evidence = Path(args[4]) if len(args) == 5 else None
+    stock = template.read_bytes()
+    if lz4:
+        assert stock[PAGE:PAGE + 4] == LEGACY_LZ4, 'template kernel is not legacy LZ4'
+        with tempfile.TemporaryDirectory() as scratch:
+            packed = Path(scratch) / 'Image.lz4'
+            run('lz4', '-q', '-l', '-12', payload, packed)
+            content = packed.read_bytes()
+        assert content[:4] == LEGACY_LZ4, 'lz4 did not write legacy LZ4'
+    else:
+        content = payload.read_bytes()
+    field, other = ((KERNEL_SIZE, RAMDISK_SIZE) if partition == 'boot'
+                    else (RAMDISK_SIZE, KERNEL_SIZE))
+
+    header = bytearray(stock[:PAGE])
+    assert header[:8] == b'ANDROID!', 'template is not an Android boot image'
+    assert struct.unpack_from('<I', header, HEADER_VERSION)[0] == 4, 'template header is not version 4'
+    assert struct.unpack_from('<I', header, SIGNATURE_SIZE)[0] == 0, 'template has a boot signature'
+    if ramdisk is None:
+        assert struct.unpack_from('<I', header, other)[0] == 0, f'template {partition} carries another payload'
+    else:
+        struct.pack_into('<I', header, RAMDISK_SIZE, len(ramdisk))
+    struct.pack_into('<I', header, field, len(content))
+
+    info = run('avbtool', 'info_image', '--image', template).decode()
+    algorithm = re.search(r'^Algorithm:\s+(\S+)$', info, re.M).group(1)
+    salt = re.search(r'^\s*Salt:\s*([0-9a-f]+)\s*$', info, re.M).group(1)
+    props = re.findall(r"^\s*Prop: (\S+) -> '(.*)'$", info, re.M)
+
+    pad = lambda data: data + b'\0' * (-len(data) % PAGE)
+    payloads = pad(content) + pad(ramdisk or b'')
+    output.write_bytes(bytes(header) + payloads + tail)
+    run('avbtool', 'add_hash_footer', '--image', output, '--partition_size', len(stock),
+        '--partition_name', partition, '--hash_algorithm', 'sha256', '--algorithm', 'NONE',
+        '--salt', salt, *[a for key, value in props for a in ('--prop', f'{key}:{value}')])
+    image = output.read_bytes()
+    assert len(image) == len(stock) and image[:PAGE] == header
+    start = PAGE + len(payloads)
+    assert image[start:start + len(tail)] == tail, 'tail is not after the kernel'
+
+    with tempfile.TemporaryDirectory() as scratch:
+        # avbtool checks the hash descriptor against <partition>.img next
+        # to the image it verifies, whatever OUTPUT is called.
+        named = Path(scratch) / f'{partition}.img'
+        named.symlink_to(output.resolve())
+        verification = run('avbtool', 'verify_image', '--image', named)
+        unpacked = Path(evidence or scratch) / f'{partition}-unpacked'
+        described = run('unpack_bootimg', '--boot_img', output, '--out', unpacked)
+        name = 'kernel' if partition == 'boot' else 'ramdisk'
+        assert (unpacked / name).read_bytes() == content, 'unpacked payload differs'
+        if ramdisk is not None:
+            assert (unpacked / 'ramdisk').read_bytes() == ramdisk, 'unpacked ramdisk differs'
+    if evidence:
+        (evidence / f'{partition}-verification.txt').write_bytes(verification)
+        (evidence / f'{partition}-header.txt').write_bytes(described)
+    print(json.dumps({'bytes': len(image), 'sha256': sha256(image),
+                      'template_sha256': sha256(stock), 'template_algorithm': algorithm}))
+
+
+if __name__ == '__main__':
+    main()

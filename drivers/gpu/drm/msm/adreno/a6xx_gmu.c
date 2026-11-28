@@ -59,19 +59,36 @@ static irqreturn_t a6xx_gmu_irq(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
+/*
+ * The legacy (HFI v1) firmware raises the CM3 fault on bit 23, below its OOB
+ * acknowledge bits 24-31. Later firmware uses bits 16-31 for OOB requests
+ * and acknowledges, and raises the fault on bit 15.
+ */
+static u32 a6xx_gmu_cm3_fault_irq(struct a6xx_gmu *gmu)
+{
+	return gmu->legacy ? A6XX_GMU_GMU2HOST_INTR_INFO_CM3_FAULT : BIT(15);
+}
+
 static irqreturn_t a6xx_hfi_irq(int irq, void *data)
 {
 	struct a6xx_gmu *gmu = data;
 	u32 status;
 
-	status = gmu_read(gmu, REG_A6XX_GMU_GMU2HOST_INTR_INFO);
+	/*
+	 * Acknowledge only the fault: the message queue and OOB ack bits of
+	 * the same register belong to a6xx_hfi_wait_for_msg_interrupt() and
+	 * a6xx_gmu_set_oob(), which poll and clear them. Clearing them here
+	 * hides an answer that has already arrived, and the waiter times out.
+	 */
+	status = gmu_read(gmu, REG_A6XX_GMU_GMU2HOST_INTR_INFO) &
+		a6xx_gmu_cm3_fault_irq(gmu);
+	if (!status)
+		return IRQ_NONE;
+
 	gmu_write(gmu, REG_A6XX_GMU_GMU2HOST_INTR_CLR, status);
 
-	if (status & A6XX_GMU_GMU2HOST_INTR_INFO_CM3_FAULT) {
-		dev_err_ratelimited(gmu->dev, "GMU firmware fault\n");
-
-		a6xx_gmu_fault(gmu);
-	}
+	dev_err_ratelimited(gmu->dev, "GMU firmware fault\n");
+	a6xx_gmu_fault(gmu);
 
 	return IRQ_HANDLED;
 }
@@ -389,6 +406,18 @@ static const struct a6xx_gmu_oob_bits a6xx_gmu_oob_bits[] = {
 	},
 };
 
+/*
+ * Wait for a fault devcoredump that may be wedging the GMU, for a bounded
+ * time. The fault handler captures the dump under gpu->lock, which the
+ * recovery worker holds while it talks to the GMU: an unbounded wait would
+ * deadlock the two, leaving the SMMU stalled and the GPU dead.
+ */
+bool a6xx_gmu_wait_fault_coredump(struct a6xx_gpu *a6xx_gpu)
+{
+	return wait_for_completion_timeout(&a6xx_gpu->base.fault_coredump_done,
+					   msecs_to_jiffies(1000));
+}
+
 /* Trigger a OOB (out of band) request to the GMU */
 int a6xx_gmu_set_oob(struct a6xx_gmu *gmu, enum a6xx_gmu_oob_state state)
 {
@@ -439,7 +468,8 @@ int a6xx_gmu_set_oob(struct a6xx_gmu *gmu, enum a6xx_gmu_oob_state state)
 		 * pending faults from the GPU and we are taking a devcoredump.
 		 * Wait until the MMU is resumed and try again.
 		 */
-		wait_for_completion(&a6xx_gpu->base.fault_coredump_done);
+		if (!a6xx_gmu_wait_fault_coredump(a6xx_gpu))
+			break;
 	} while (true);
 
 	if (ret)
@@ -809,8 +839,18 @@ static void a6xx_gmu_power_config(struct a6xx_gmu *gmu)
 	gmu_write(gmu, REG_A6XX_GMU_ICACHE_CONFIG, 0x1);
 	gmu_write(gmu, REG_A6XX_GMU_DCACHE_CONFIG, 0x1);
 
-	/* A7xx knows better by default! */
-	if (adreno_is_a7xx(adreno_gpu) || adreno_is_a8xx(adreno_gpu))
+	/*
+	 * A7xx knows better by default!
+	 *
+	 * A8xx is grouped with a7xx here, but that is wrong for the a8xx GMU
+	 * firmware: without programming the PWR_COL inter-frame registers the
+	 * firmware never leaves GMU_IDLE_STATE_ACTIVE, so the 1 s slumber
+	 * wait in a6xx_gmu_shutdown times out, the GMU is force-off, and the
+	 * next cold boot frequently fails (H2F CORE_FW_START timeout, GPU
+	 * dies).  kgsl programs these registers unconditionally on the same
+	 * silicon and slumbers reliably, so take the a6xx path.
+	 */
+	if (adreno_is_a7xx(adreno_gpu))
 		return;
 
 	gmu_write(gmu, REG_A6XX_GMU_PWR_COL_INTER_FRAME_CTRL, 0x9c40400);
@@ -1065,9 +1105,6 @@ static int a6xx_gmu_fw_start(struct a6xx_gmu *gmu, unsigned int state)
 
 	return 0;
 }
-
-#define A6XX_HFI_IRQ_MASK \
-	(A6XX_GMU_GMU2HOST_INTR_INFO_CM3_FAULT)
 
 #define A6XX_GMU_IRQ_MASK \
 	(A6XX_GMU_AO_HOST_INTERRUPT_STATUS_WDOG_BITE | \
@@ -1341,6 +1378,17 @@ int a6xx_gmu_resume(struct a6xx_gpu *a6xx_gpu)
 	/* Set the bus quota to a reasonable value for boot */
 	a6xx_gmu_set_initial_bw(gpu, gmu);
 
+	if (adreno_is_a8xx(adreno_gpu)) {
+		/*
+		 * The A8xx suspend path halts the GX-side GBIF while
+		 * quiescing the GPU. Release it before the firmware comes
+		 * back and starts using the AHB interface, or every GMU
+		 * write during reinit raises a spurious fence error
+		 * interrupt.
+		 */
+		gpu_write(gpu, REG_A8XX_RBBM_GBIF_HALT, 0);
+	}
+
 	/* Enable the GMU interrupt */
 	gmu_write(gmu, REG_A6XX_GMU_AO_HOST_INTERRUPT_CLR, ~0);
 	gmu_write(gmu, REG_A6XX_GMU_AO_HOST_INTERRUPT_MASK, ~A6XX_GMU_IRQ_MASK);
@@ -1374,7 +1422,7 @@ int a6xx_gmu_resume(struct a6xx_gpu *a6xx_gpu)
 	 * sequence is successful
 	 */
 	gmu_write(gmu, REG_A6XX_GMU_GMU2HOST_INTR_CLR, ~0);
-	gmu_write(gmu, REG_A6XX_GMU_GMU2HOST_INTR_MASK, ~A6XX_HFI_IRQ_MASK);
+	gmu_write(gmu, REG_A6XX_GMU_GMU2HOST_INTR_MASK, ~a6xx_gmu_cm3_fault_irq(gmu));
 	enable_irq(gmu->hfi_irq);
 
 	/* Set the GPU to the current freq */
@@ -1415,6 +1463,7 @@ static void a6xx_gmu_shutdown(struct a6xx_gmu *gmu)
 {
 	struct a6xx_gpu *a6xx_gpu = container_of(gmu, struct a6xx_gpu, gmu);
 	struct adreno_gpu *adreno_gpu = &a6xx_gpu->base;
+	struct msm_gpu *gpu = &adreno_gpu->base;
 	u32 val;
 	int ret;
 
@@ -1436,9 +1485,40 @@ static void a6xx_gmu_shutdown(struct a6xx_gmu *gmu)
 	ret = a6xx_gmu_wait_for_idle(gmu);
 
 	/* If the GMU isn't responding assume it is hung */
-	if (ret)
-		goto force_off;
+	if (ret) {
+		u32 state = adreno_is_a8xx(adreno_gpu) ?
+			gmu_read(gmu, REG_A8XX_GPU_GMU_CX_GMU_RPMH_POWER_STATE) :
+			gmu_read(gmu, REG_A6XX_GPU_GMU_CX_GMU_RPMH_POWER_STATE);
 
+		/*
+		 * An A8xx GMU that was booted but whose GPU was never
+		 * started (runtime resumed for a query, no submit, so no
+		 * hw_init) stays in the active power state with GX on and
+		 * never collapses to IFPC, so the wait above cannot succeed.
+		 * Forcing the GMU off from there leaves it unable to boot
+		 * again often enough to lose the GPU, and keeping it active
+		 * leaves it unresponsive to the next OOB request (both seen
+		 * on device). If the GPU is not busy, slumber it from the
+		 * active state instead, as with IFPC disabled (kgsl gen8
+		 * idle level GPU_HW_ACTIVE): the firmware powers GX down
+		 * itself. A failed slumber still forces it off below.
+		 */
+		if (adreno_is_a8xx(adreno_gpu) && state == GMU_IDLE_STATE_ACTIVE &&
+		    a6xx_gmu_isidle(gmu)) {
+			dev_info(gmu->dev,
+				 "GMU did not reach IFPC (gx %s, hw_init %s), slumbering from the active state\n",
+				 adreno_gpu->funcs->gx_is_on(adreno_gpu) ? "on" : "off",
+				 gpu->needs_hw_init ? "pending" : "done");
+			goto slumber;
+		}
+
+		DRM_DEV_ERROR(gmu->dev,
+			"GMU not idle before slumber (power state 0x%x, gx %s), forcing it off\n",
+			state, adreno_gpu->funcs->gx_is_on(adreno_gpu) ? "on" : "off");
+		goto force_off;
+	}
+
+slumber:
 	adreno_gpu->funcs->bus_halt(adreno_gpu, a6xx_gpu->hung);
 
 	/* tell the GMU we want to slumber */

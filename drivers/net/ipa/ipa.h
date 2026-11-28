@@ -35,10 +35,14 @@ struct ipa_smp2p;
  * @table_virt:		Virtual address of filter/route table content
  * @route_count:	Total number of entries in a routing table
  * @modem_route_count:	Number of modem entries in a routing table
+ * @modem_fnr_start:	Index of the modem's first filter/route statistics counter
+ * @modem_fnr_count:	Number of modem filter/route statistics counters
+ * @modem_halt_channels: Modem GSI channels to halt after the modem stops
  * @filter_count:	Maximum number of entries in a filter table
  * @interrupt:		IPA Interrupt information
  * @uc_powered:		true if power is active by proxy for microcontroller
  * @uc_loaded:		true after microcontroller has reported it's ready
+ * @modem_powered:	true if power is active by proxy for a restarting modem
  * @reg_virt:		Virtual address used for IPA register access
  * @regs:		IPA register definitions
  * @mem_addr:		DMA address of IPA-local memory space
@@ -51,6 +55,8 @@ struct ipa_smp2p;
  * @imem_size:		Size of IMEM region
  * @smem_iova:		I/O virtual address of IPA region in SMEM
  * @smem_size:		Size of SMEM region
+ * @smem_item_size:	Size of the IPA SMEM item
+ * @smem_item_addr:	Physical address of the IPA SMEM item
  * @zero_addr:		DMA address of preallocated zero-filled memory
  * @zero_virt:		Virtual address of preallocated zero-filled memory
  * @zero_size:		Size (bytes) of preallocated zero-filled memory
@@ -84,11 +90,15 @@ struct ipa {
 	__le64 *table_virt;
 	u32 route_count;
 	u32 modem_route_count;
+	u32 modem_fnr_start;
+	u32 modem_fnr_count;
+	u32 modem_halt_channels;
 	u32 filter_count;
 
 	struct ipa_interrupt *interrupt;
 	bool uc_powered;
 	bool uc_loaded;
+	bool modem_powered;
 
 	void __iomem *reg_virt;
 	const struct regs *regs;
@@ -105,6 +115,8 @@ struct ipa {
 
 	unsigned long smem_iova;
 	size_t smem_size;
+	u32 smem_item_size;
+	phys_addr_t smem_item_addr;
 
 	dma_addr_t zero_addr;
 	void *zero_virt;

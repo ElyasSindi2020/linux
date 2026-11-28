@@ -302,6 +302,19 @@ config SENSORS_ASUS_ROG_RYUJIN
 	  This driver can also be built as a module. If so, the module
 	  will be called asus_rog_ryujin.
 
+config SENSORS_AWP1921
+	tristate "Awinic AWP1921 piezo micropump driver"
+	depends on I2C
+	depends on THERMAL || THERMAL=n
+	select REGMAP_I2C
+	help
+	  If you say yes here you get support for the Awinic AWP1921
+	  piezoelectric micropump driver, used for the liquid cooling loop
+	  of the Nubia RedMagic 11 Pro.
+
+	  This driver can also be built as a module. If so, the module
+	  will be called awp1921.
+
 config SENSORS_AXI_FAN_CONTROL
 	tristate "Analog Devices FAN Control HDL Core driver"
 	help
@@ -1959,6 +1972,17 @@ config SENSORS_PWM_FAN
 
 	  This driver can also be built as a module. If so, the module
 	  will be called pwm-fan.
+
+config SENSORS_QCOM_SPMI_BCL
+	tristate "Qualcomm SPMI BCL hardware monitoring"
+	depends on SPMI
+	select REGMAP_SPMI
+	help
+	  Say yes here to enable support for Qualcomm battery over current
+	  and under voltage alarms monitor.
+
+	  This driver can also be built as a module. If so, the module
+	  will be called qcom-bcl-hwmon.
 
 config SENSORS_QNAP_MCU_HWMON
 	tristate "QNAP MCU hardware monitoring"

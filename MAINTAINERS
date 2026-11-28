@@ -22357,6 +22357,14 @@ S:	Maintained
 F:	Documentation/devicetree/bindings/net/qcom,bam-dmux.yaml
 F:	drivers/net/wwan/qcom_bam_dmux.c
 
+QUALCOMM BCL HARDWARE MONITOR DRIVER
+M:	Manaf Meethalavalappu Pallikunhi <manaf.pallikunhi@oss.qualcomm.com>
+L:	linux-hwmon@vger.kernel.org
+L:	linux-arm-msm@vger.kernel.org
+S:	Maintained
+F:	Documentation/devicetree/bindings/hwmon/qcom,pm7250b-bcl.yaml
+F:	drivers/hwmon/qcom-bcl-hwmon.c
+
 QUALCOMM BLUETOOTH DRIVER
 M:	Bartosz Golaszewski <brgl@kernel.org>
 L:	linux-arm-msm@vger.kernel.org
@@ -22552,6 +22560,16 @@ L:	linux-arm-msm@vger.kernel.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/media/qcom,*-iris.yaml
 F:	drivers/media/platform/qcom/iris/
+
+QUALCOMM MIPI CSI2 PHY DRIVER
+M:	Bryan O'Donoghue <bod@kernel.org>
+L:	linux-phy@lists.infradead.org
+L:	linux-media@vger.kernel.org
+L:	linux-arm-msm@vger.kernel.org
+S:	Maintained
+F:	Documentation/devicetree/bindings/phy/qcom,*-csi2-phy.yaml
+F:	drivers/phy/qualcomm/phy-qcom-mipi-csi2*.c
+F:	drivers/phy/qualcomm/phy-qcom-mipi-csi2*.h
 
 QUALCOMM NAND CONTROLLER DRIVER
 M:	Manivannan Sadhasivam <mani@kernel.org>
@@ -24337,6 +24355,23 @@ S:	Maintained
 F:	Documentation/admin-guide/laptops/samsung-galaxybook.rst
 F:	drivers/platform/x86/samsung-galaxybook.c
 
+SAMSUNG GALAXY TAB S7 FE (GTS7XLLITE) SUPPORT
+M:	rafroad <rafan.second@gmail.com>
+S:	Maintained
+F:	Documentation/devicetree/bindings/display/panel/boe,ts124qdm.yaml
+F:	Documentation/devicetree/bindings/input/samsung,pogo-keyboard.yaml
+F:	Documentation/devicetree/bindings/input/touchscreen/focaltech,ft8203-spi.yaml
+F:	Documentation/devicetree/bindings/input/touchscreen/wacom,w9021.yaml
+F:	Documentation/devicetree/bindings/power/supply/siliconmitus,sm5714-fuel-gauge.yaml
+F:	Documentation/devicetree/bindings/regulator/maxim,max77816.yaml
+F:	arch/arm64/boot/dts/qcom/sm7225-samsung-gts7xllite.dts
+F:	devices/gts7xllite/
+F:	drivers/gpu/drm/panel/panel-boe-ts124qdm.c
+F:	drivers/input/keyboard/samsung-pogo-kbd.c
+F:	drivers/input/touchscreen/wacom_w9021.c
+F:	drivers/power/supply/sm5714_fuel_gauge.c
+F:	drivers/regulator/max77816-regulator.c
+
 SAMSUNG INTERCONNECT DRIVERS
 M:	Sylwester Nawrocki <s.nawrocki@samsung.com>
 M:	Artur Świgoń <a.swigon@samsung.com>
@@ -24922,6 +24957,13 @@ F:	include/linux/phylink.h
 F:	include/linux/sfp.h
 K:	phylink\.h|struct\s+phylink|\.phylink|>phylink_|phylink_(autoneg|clear|connect|create|destroy|disconnect|ethtool|helper|mac|mii|of|set|start|stop|test|validate)
 
+SG MICRO SGM37604A LED DRIVER
+M:	Doctor Logix <doctor.logix@gmail.com>
+L:	linux-leds@vger.kernel.org
+S:	Maintained
+F:	Documentation/devicetree/bindings/leds/sgmicro,sgm37604a.yaml
+F:	drivers/leds/leds-sgm37604a.c
+
 SHARED MEMORY COMMUNICATIONS (SMC) SOCKETS
 M:	D. Wythe <alibuda@linux.alibaba.com>
 M:	Dust Li <dust.li@linux.alibaba.com>
@@ -25250,6 +25292,13 @@ W:	http://schaufler-ca.com
 T:	git https://github.com/cschaufler/smack-next.git
 F:	Documentation/admin-guide/LSM/Smack.rst
 F:	security/smack/
+
+SMARTSENS CS-SERIES IMAGE SENSOR DRIVER
+M:	Travis Geisinger <travis@geisinger.dev>
+L:	linux-media@vger.kernel.org
+S:	Maintained
+F:	Documentation/devicetree/bindings/media/i2c/smartsens,c658.yaml
+F:	drivers/media/i2c/smartsens-cs.c
 
 SMBDIRECT (RDMA Stream Transport with Read/Write-Offload, MS-SMBD)
 M:	Namjae Jeon <linkinjeon@kernel.org>

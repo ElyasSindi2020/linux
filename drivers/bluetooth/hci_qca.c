@@ -16,6 +16,8 @@
  */
 
 #include <linux/kernel.h>
+#include <linux/firmware.h>
+#include <linux/crc32.h>
 #include <linux/clk.h>
 #include <linux/completion.h>
 #include <linux/debugfs.h>
@@ -39,6 +41,25 @@
 
 #include "hci_uart.h"
 #include "btqca.h"
+
+/* Diagnostic restricted to this board; no firmware download or reset. */
+static bool pad4_peri_probe;
+module_param(pad4_peri_probe, bool, 0400);
+MODULE_PARM_DESC(pad4_peri_probe, "Read WCN7860 Peri version during Pad 4 setup");
+
+static bool pad4_peri_load_fw;
+module_param(pad4_peri_load_fw, bool, 0400);
+MODULE_PARM_DESC(pad4_peri_load_fw, "Experimental exact-factory Pad 4 Peri RAM firmware load");
+
+struct pad4_peri_state {
+	spinlock_t lock;
+	struct completion cmd_done, ready, active, tme_ready;
+	u16 opcode;
+	u8 subcmd, reply[258], ready_status, active_status, tme_status;
+	unsigned int reply_len;
+	bool pending;
+	int download_error;
+};
 
 /* HCI_IBS protocol messages */
 #define HCI_IBS_SLEEP_IND	0xFE
@@ -162,6 +183,10 @@ struct qca_data {
 	struct qca_memdump_info *qca_memdump;
 	unsigned long flags;
 	struct completion drop_ev_comp;
+	bool peri_probe_active;
+	struct completion peri_probe_done;
+	u8 peri_probe_cmd;
+	struct pad4_peri_state peri;
 	wait_queue_head_t suspend_wait_q;
 	enum qca_memdump_states memdump_state;
 	struct mutex hci_memdump_lock;
@@ -228,9 +253,30 @@ struct qca_serdev {
 	u32 init_speed;
 	u32 oper_speed;
 	bool bdaddr_property_broken;
+	bool no_ibs;
 	bool support_hfp_hw_offload;
 	const char *firmware_name[2];
 };
+
+/* True when the board runs the controller without in-band sleep (qcom,no-inband-sleep) */
+static bool qca_no_ibs(struct hci_uart *hu)
+{
+	struct qca_serdev *qcadev;
+
+	if (!hu->serdev)
+		return false;
+	qcadev = serdev_device_get_drvdata(hu->serdev);
+	return qcadev && qcadev->no_ibs;
+}
+
+/* In-band sleep back on after setup, recovery or a memory dump, unless the board runs without it */
+static void qca_ibs_enable(struct hci_uart *hu)
+{
+	struct qca_data *qca = hu->priv;
+
+	if (!qca_no_ibs(hu))
+		clear_bit(QCA_IBS_DISABLED, &qca->flags);
+}
 
 static int qca_regulator_enable(struct qca_serdev *qcadev);
 static void qca_regulator_disable(struct qca_serdev *qcadev);
@@ -609,6 +655,12 @@ static int qca_open(struct hci_uart *hu)
 
 	qca->hu = hu;
 	init_completion(&qca->drop_ev_comp);
+	init_completion(&qca->peri_probe_done);
+	spin_lock_init(&qca->peri.lock);
+	init_completion(&qca->peri.cmd_done);
+	init_completion(&qca->peri.ready);
+	init_completion(&qca->peri.active);
+	init_completion(&qca->peri.tme_ready);
 
 	/* Assume we start with both sides asleep -- extra wakes OK */
 	qca->tx_ibs_state = HCI_IBS_TX_ASLEEP;
@@ -1090,7 +1142,7 @@ static void qca_controller_memdump(struct work_struct *work)
 				qca->qca_memdump = NULL;
 				qca->memdump_state = QCA_MEMDUMP_COLLECTED;
 				clear_and_wake_up_bit(QCA_MEMDUMP_COLLECTION, &qca->flags);
-				clear_bit(QCA_IBS_DISABLED, &qca->flags);
+				qca_ibs_enable(hu);
 				kfree_skb(skb);
 				mutex_unlock(&qca->hci_memdump_lock);
 				return;
@@ -1111,7 +1163,7 @@ static void qca_controller_memdump(struct work_struct *work)
 				qca->memdump_state = QCA_MEMDUMP_COLLECTED;
 				cancel_delayed_work(&qca->ctrl_memdump_timeout);
 				clear_and_wake_up_bit(QCA_MEMDUMP_COLLECTION, &qca->flags);
-				clear_bit(QCA_IBS_DISABLED, &qca->flags);
+				qca_ibs_enable(hu);
 				mutex_unlock(&qca->hci_memdump_lock);
 				return;
 			}
@@ -1267,6 +1319,77 @@ static int qca_recv_event(struct hci_dev *hdev, struct sk_buff *skb)
 	.lsize = 0, \
 	.maxlen = HCI_MAX_IBS_SIZE
 
+/* Factory HAL ReadHciPeriEvent: 34, route, event, payload-length, payload.
+ * Keep these private transport replies away from the Bluetooth HCI core.
+ */
+static int qca_recv_peri_probe(struct hci_dev *hdev, struct sk_buff *skb)
+{
+	struct hci_uart *hu = hci_get_drvdata(hdev);
+	struct qca_data *qca = hu->priv;
+
+	struct pad4_peri_state *p = &qca->peri;
+	unsigned long flags;
+
+	if (pad4_peri_load_fw && qca->peri_probe_active && skb->len >= 7 &&
+	    skb->data[0] == 0 && skb->data[1] == 0xff &&
+	    skb->data[2] == skb->len - 3 && skb->data[3] == 0xf0) {
+		if (skb->data[4] == 3 && skb->data[6] == 0) {
+			WRITE_ONCE(p->ready_status, skb->data[5]);
+			complete(&p->ready);
+		} else if (skb->data[4] == 3 && skb->data[6] == 3) {
+			WRITE_ONCE(p->tme_status, skb->data[5]);
+			complete(&p->tme_ready);
+		} else if (skb->data[4] == 2 && skb->data[5] == 1) {
+			WRITE_ONCE(p->active_status, skb->data[6]);
+			complete(&p->active);
+		} else if (skb->data[4] == 0 && skb->len == 9 &&
+			   get_unaligned_le16(skb->data + 7) == 0xfff1) {
+			/* Factory GetVsHciEvent class0: status, credit, opcode;
+			 * implicit subcommand0 (BT activate/deactivate). Hardware
+			 * captured ACK: 34 00 ff 06 f0 00 00 01 f1 ff.
+			 */
+			spin_lock_irqsave(&p->lock, flags);
+			if (p->pending && p->opcode == 0xfff1 && p->subcmd == 0) {
+				memset(p->reply, 0, 10);
+				p->reply_len = 10;
+				p->reply[8] = skb->data[5];
+				p->pending = false;
+				complete(&p->cmd_done);
+			}
+			spin_unlock_irqrestore(&p->lock, flags);
+		} else if (skb->data[4] == 1 && skb->len >= 10) {
+			u16 opcode = get_unaligned_le16(skb->data + 6);
+
+			if (opcode == 0xfff0 && skb->data[9] == 6 && skb->data[8])
+				WRITE_ONCE(p->download_error, skb->data[8]);
+			spin_lock_irqsave(&p->lock, flags);
+			if (p->pending && p->opcode == opcode && p->subcmd == skb->data[9]) {
+				p->reply_len = skb->len;
+				memcpy(p->reply, skb->data, skb->len);
+				p->pending = false;
+				complete(&p->cmd_done);
+			}
+			spin_unlock_irqrestore(&p->lock, flags);
+		}
+	}
+
+	if (qca->peri_probe_active) {
+		bt_dev_info(hdev, "Pad4 Peri RX (type 34, %u bytes): %*ph",
+			    skb->len, min_t(unsigned int, skb->len, 128), skb->data);
+		/* Correlate only well-formed private command replies. A rejected
+		 * query is logged too; it must not delay normal Bluetooth setup.
+		 */
+		if (skb->len >= 10 && skb->data[0] == 0 &&
+		    skb->data[1] == 0xff && skb->data[2] == skb->len - 3 &&
+		    skb->data[3] == 0xf0 && skb->data[4] == 1 &&
+		    get_unaligned_le16(skb->data + 6) == 0xfff0 &&
+		    skb->data[9] == READ_ONCE(qca->peri_probe_cmd))
+			complete(&qca->peri_probe_done);
+	}
+	kfree_skb(skb);
+	return 0;
+}
+
 static const struct h4_recv_pkt qca_recv_pkts[] = {
 	{ H4_RECV_ACL,             .recv = qca_recv_acl_data },
 	{ H4_RECV_SCO,             .recv = hci_recv_frame    },
@@ -1275,6 +1398,9 @@ static const struct h4_recv_pkt qca_recv_pkts[] = {
 	{ QCA_IBS_WAKE_IND_EVENT,  .recv = qca_ibs_wake_ind  },
 	{ QCA_IBS_WAKE_ACK_EVENT,  .recv = qca_ibs_wake_ack  },
 	{ QCA_IBS_SLEEP_IND_EVENT, .recv = qca_ibs_sleep_ind },
+	/* Last entry is enabled only by the guarded diagnostic. */
+	{ .type = 0x34, .hlen = 3, .loff = 2, .lsize = 1,
+	  .maxlen = 258, .recv = qca_recv_peri_probe },
 };
 
 static int qca_recv(struct hci_uart *hu, const void *data, int count)
@@ -1285,7 +1411,8 @@ static int qca_recv(struct hci_uart *hu, const void *data, int count)
 		return -EUNATCH;
 
 	qca->rx_skb = h4_recv_buf(hu, qca->rx_skb, data, count,
-				  qca_recv_pkts, ARRAY_SIZE(qca_recv_pkts));
+				  qca_recv_pkts, ARRAY_SIZE(qca_recv_pkts) -
+			  (qca->peri_probe_active ? 0 : 1));
 	if (IS_ERR(qca->rx_skb)) {
 		int err = PTR_ERR(qca->rx_skb);
 		bt_dev_err(hu->hdev, "Frame reassembly failed (%d)", err);
@@ -1383,6 +1510,7 @@ static int qca_set_baudrate(struct hci_dev *hdev, uint8_t baudrate)
 	case QCA_WCN6750:
 	case QCA_WCN6855:
 	case QCA_WCN7850:
+	case QCA_WCN7860:
 		usleep_range(1000, 10000);
 		break;
 
@@ -1399,6 +1527,82 @@ static inline void host_set_baudrate(struct hci_uart *hu, unsigned int speed)
 		serdev_device_set_baudrate(hu->serdev, speed);
 	else
 		hci_uart_set_baudrate(hu, speed);
+}
+
+#include "pad4_peri_loader.h"
+
+static void qca_pad4_read_peri_version(struct hci_uart *hu)
+{
+	/* Exact factory PeriPatchVerReq, GetBuildInfoReq and GetBoardIdReq.
+	 * No arbitration, patch download, reset or subsystem activation.
+	 */
+	static const struct {
+		u8 len;
+		u8 bytes[7];
+	} cmds[] = {
+		{ 7, { 0x31, 0x00, 0xf0, 0xff, 0x02, 0x05, 0x00 } },
+		{ 7, { 0x31, 0x00, 0xf0, 0xff, 0x02, 0x09, 0x00 } },
+		{ 6, { 0x31, 0x00, 0xf0, 0xff, 0x01, 0x0a } },
+	};
+	struct qca_data *qca = hu->priv;
+	struct sk_buff *skb;
+	unsigned int i;
+
+	if (!pad4_peri_probe || !hu->serdev ||
+	    !of_machine_is_compatible("oneplus,iceland"))
+		return;
+
+	qca->peri_probe_active = true;
+	if (send_hci_ibs_cmd(HCI_IBS_WAKE_IND, hu) < 0)
+		return;
+	hci_uart_tx_wakeup(hu);
+	msleep(10);
+
+	for (i = 0; i < ARRAY_SIZE(cmds); i++) {
+		skb = bt_skb_alloc(cmds[i].len, GFP_KERNEL);
+		if (!skb)
+			break;
+		skb_put_data(skb, cmds[i].bytes, cmds[i].len);
+		reinit_completion(&qca->peri_probe_done);
+		WRITE_ONCE(qca->peri_probe_cmd, cmds[i].bytes[5]);
+		bt_dev_info(hu->hdev, "Pad4 Peri read-only query %02x", cmds[i].bytes[5]);
+		skb_queue_tail(&qca->txq, skb);
+		hci_uart_tx_wakeup(hu);
+		if (!wait_for_completion_timeout(&qca->peri_probe_done,
+						msecs_to_jiffies(1000)))
+			bt_dev_warn(hu->hdev, "Pad4 Peri query %02x timed out; continuing", cmds[i].bytes[5]);
+	}
+	WRITE_ONCE(qca->peri_probe_cmd, 0xff);
+}
+
+static int peri_set_baudrate(struct hci_uart *hu, unsigned int baudrate)
+{
+	struct qca_data *qca = hu->priv;
+	struct sk_buff *skb;
+	u8 cmd[] = { 0x31, 0x00, 0xF1, 0xFF, 0x02, 0x02, 0x00};
+
+	cmd[6] = qca_get_baudrate_value(baudrate);
+
+	if(!hu->serdev) {
+		return -ENODEV;
+	}
+
+	if (send_hci_ibs_cmd(HCI_IBS_WAKE_IND, hu) < 0)
+		return -1;
+
+	msleep(10);
+
+	skb = bt_skb_alloc(sizeof(cmd), GFP_KERNEL);
+	if (!skb) {
+		return -ENOMEM;
+	}
+
+	skb_put_data(skb, cmd, sizeof(cmd));
+	skb_queue_tail(&qca->txq, skb);
+
+	msleep(100);
+
+	return 0;
 }
 
 static int qca_send_power_pulse(struct hci_uart *hu, bool on)
@@ -1470,6 +1674,7 @@ static int qca_check_speeds(struct hci_uart *hu)
 	case QCA_WCN6750:
 	case QCA_WCN6855:
 	case QCA_WCN7850:
+	case QCA_WCN7860:
 		if (!qca_get_speed(hu, QCA_INIT_SPEED) &&
 		    !qca_get_speed(hu, QCA_OPER_SPEED))
 			return -EINVAL;
@@ -1513,6 +1718,7 @@ static int qca_set_speed(struct hci_uart *hu, enum qca_speed_type speed_type)
 		case QCA_WCN6750:
 		case QCA_WCN6855:
 		case QCA_WCN7850:
+		case QCA_WCN7860:
 			hci_uart_set_flow_control(hu, true);
 			break;
 
@@ -1548,6 +1754,7 @@ error:
 		case QCA_WCN6750:
 		case QCA_WCN6855:
 		case QCA_WCN7850:
+		case QCA_WCN7860:
 			hci_uart_set_flow_control(hu, false);
 			break;
 
@@ -1687,7 +1894,7 @@ static void qca_hw_error(struct hci_dev *hdev, u8 code)
 		msleep(100);
 
 		clear_bit(QCA_SSR_TRIGGERED, &qca->flags);
-		clear_bit(QCA_IBS_DISABLED, &qca->flags);
+		qca_ibs_enable(hu);
 
 		qca->tx_ibs_state = HCI_IBS_TX_AWAKE;
 		qca->memdump_state = QCA_MEMDUMP_IDLE;
@@ -1864,6 +2071,7 @@ static int qca_power_on(struct hci_dev *hdev)
 	case QCA_WCN6750:
 	case QCA_WCN6855:
 	case QCA_WCN7850:
+	case QCA_WCN7860:
 		ret = qca_regulator_init(hu);
 		break;
 
@@ -1963,6 +2171,10 @@ static int qca_setup(struct hci_uart *hu)
 		soc_name = "wcn7850";
 		break;
 
+	case QCA_WCN7860:
+		soc_name = "wcn7860";
+		break;
+
 	default:
 		soc_name = "ROME/QCA6390";
 	}
@@ -1986,6 +2198,7 @@ retry:
 	case QCA_WCN6750:
 	case QCA_WCN6855:
 	case QCA_WCN7850:
+	case QCA_WCN7860:
 		if (qcadev && qcadev->bdaddr_property_broken)
 			hci_set_quirk(hdev, HCI_QUIRK_BDADDR_PROPERTY_BROKEN);
 
@@ -1998,6 +2211,13 @@ retry:
 
 	default:
 		qca_set_speed(hu, QCA_INIT_SPEED);
+	}
+
+	if (soc_type == QCA_WCN7860) {
+		qca_pad4_read_peri_version(hu);
+		ret = peri_set_baudrate(hu, qca_get_speed(hu, QCA_OPER_SPEED));
+		if (ret)
+			goto out;
 	}
 
 	/* Setup user speed if needed */
@@ -2019,6 +2239,7 @@ retry:
 	case QCA_WCN6750:
 	case QCA_WCN6855:
 	case QCA_WCN7850:
+	case QCA_WCN7860:
 		break;
 
 	default:
@@ -2028,11 +2249,23 @@ retry:
 			goto out;
 	}
 
+	if (soc_type == QCA_WCN7860 && pad4_peri_load_fw) {
+		ret = pad4_peri_load(hu, qca_baudrate);
+		if (ret) {
+			retries = MAX_INIT_RETRIES;
+			goto out;
+		}
+	}
+
 	/* Setup patch / NVM configurations */
 	ret = qca_uart_setup(hdev, qca_baudrate, soc_type, ver,
-			firmware_name, rampatch_name);
+			firmware_name, rampatch_name, qca_no_ibs(hu));
 	if (!ret) {
-		clear_bit(QCA_IBS_DISABLED, &qca->flags);
+		if (soc_type == QCA_WCN7860) {
+			bt_dev_info(hdev, "Pad4 Peri post-Bluetooth-firmware checkpoint");
+			qca_pad4_read_peri_version(hu);
+		}
+		qca_ibs_enable(hu);
 		qca_debugfs_init(hdev);
 		hu->hdev->hw_error = qca_hw_error;
 		hu->hdev->reset = qca_reset;
@@ -2206,6 +2439,21 @@ static const struct qca_device_data qca_soc_data_wcn6855 __maybe_unused = {
 
 static const struct qca_device_data qca_soc_data_wcn7850 __maybe_unused = {
 	.soc_type = QCA_WCN7850,
+	.vregs = (struct qca_vreg []) {
+		{ "vddio", 5000 },
+		{ "vddaon", 26000 },
+		{ "vdddig", 126000 },
+		{ "vddrfa0p8", 102000 },
+		{ "vddrfa1p2", 257000 },
+		{ "vddrfa1p9", 302000 },
+	},
+	.num_vregs = 6,
+	.capabilities = QCA_CAP_WIDEBAND_SPEECH | QCA_CAP_VALID_LE_STATES |
+			QCA_CAP_HFP_HW_OFFLOAD,
+};
+
+static const struct qca_device_data qca_soc_data_wcn7860 __maybe_unused = {
+	.soc_type = QCA_WCN7860,
 	.vregs = (struct qca_vreg []) {
 		{ "vddio", 5000 },
 		{ "vddaon", 26000 },
@@ -2419,6 +2667,7 @@ static int qca_serdev_probe(struct serdev_device *serdev)
 
 	qcadev->bdaddr_property_broken = device_property_read_bool(&serdev->dev,
 			"qcom,local-bd-address-broken");
+	qcadev->no_ibs = device_property_read_bool(&serdev->dev, "qcom,no-inband-sleep");
 
 	if (data)
 		qcadev->btsoc_type = data->soc_type;
@@ -2435,6 +2684,7 @@ static int qca_serdev_probe(struct serdev_device *serdev)
 	case QCA_WCN6750:
 	case QCA_WCN6855:
 	case QCA_WCN7850:
+	case QCA_WCN7860:
 		qcadev->bt_power = devm_kzalloc(&serdev->dev,
 						sizeof(struct qca_power),
 						GFP_KERNEL);
@@ -2454,6 +2704,7 @@ static int qca_serdev_probe(struct serdev_device *serdev)
 	case QCA_WCN6750:
 	case QCA_WCN6855:
 	case QCA_WCN7850:
+	case QCA_WCN7860:
 		if (!device_property_present(&serdev->dev, "enable-gpios")) {
 			/*
 			 * Backward compatibility with old DT sources. If the
@@ -2496,7 +2747,8 @@ static int qca_serdev_probe(struct serdev_device *serdev)
 		if (!qcadev->bt_en &&
 		    (data->soc_type == QCA_WCN6750 ||
 		     data->soc_type == QCA_WCN6855 ||
-		     data->soc_type == QCA_WCN7850))
+		     data->soc_type == QCA_WCN7850 ||
+		     data->soc_type == QCA_WCN7860))
 			power_ctrl_enabled = false;
 
 		qcadev->sw_ctrl = devm_gpiod_get_optional(&serdev->dev, "swctrl",
@@ -2504,7 +2756,8 @@ static int qca_serdev_probe(struct serdev_device *serdev)
 		if (IS_ERR(qcadev->sw_ctrl) &&
 		    (data->soc_type == QCA_WCN6750 ||
 		     data->soc_type == QCA_WCN6855 ||
-		     data->soc_type == QCA_WCN7850)) {
+		     data->soc_type == QCA_WCN7850 ||
+		     data->soc_type == QCA_WCN7860)) {
 			dev_err(&serdev->dev, "failed to acquire SW_CTRL gpio\n");
 			return PTR_ERR(qcadev->sw_ctrl);
 		}
@@ -2589,6 +2842,7 @@ static void qca_serdev_remove(struct serdev_device *serdev)
 	case QCA_WCN6750:
 	case QCA_WCN6855:
 	case QCA_WCN7850:
+	case QCA_WCN7860:
 		if (power->vregs_on)
 			qca_power_off(&qcadev->serdev_hu);
 		break;
@@ -2663,10 +2917,10 @@ static int __maybe_unused qca_suspend(struct device *dev)
 
 	set_bit(QCA_SUSPENDING, &qca->flags);
 
-	/* if BT SoC is running with default firmware then it does not
-	 * support in-band sleep
+	/* if BT SoC is running with default firmware, or the board runs it
+	 * without in-band sleep, there is no sleep handshake to do
 	 */
-	if (test_bit(QCA_ROM_FW, &qca->flags))
+	if (test_bit(QCA_ROM_FW, &qca->flags) || qca_no_ibs(hu))
 		return 0;
 
 	/* During SSR after memory dump collection, controller will be
@@ -2791,6 +3045,7 @@ static const struct of_device_id qca_bluetooth_of_match[] = {
 	{ .compatible = "qcom,wcn6750-bt", .data = &qca_soc_data_wcn6750},
 	{ .compatible = "qcom,wcn6855-bt", .data = &qca_soc_data_wcn6855},
 	{ .compatible = "qcom,wcn7850-bt", .data = &qca_soc_data_wcn7850},
+	{ .compatible = "qcom,wcn7860-bt", .data = &qca_soc_data_wcn7860},
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, qca_bluetooth_of_match);

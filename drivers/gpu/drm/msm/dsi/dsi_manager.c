@@ -132,6 +132,32 @@ static int enable_phy(struct msm_dsi *msm_dsi,
 	return msm_dsi_phy_enable(msm_dsi->phy, &clk_req, shared_timings);
 }
 
+/*
+ * The bootloader's stream goes on only where every link of the display takes
+ * it over. Otherwise it ends at its source, the timing engine, and then on
+ * every link, before any link lets go of its clocks or its PLL stops: in a
+ * bonded pair the clock master's PLL clocks both links.
+ */
+static void dsi_mgr_settle_boot_stream(struct msm_dsi *msm_dsi, struct msm_dsi *other)
+{
+	struct msm_drm_private *priv = msm_dsi->dev->dev_private;
+	bool is_bonded_dsi = IS_BONDED_DSI();
+
+	if (!msm_dsi_host_holds_boot_stream(msm_dsi->host) &&
+	    !(other && msm_dsi_host_holds_boot_stream(other->host)))
+		return;
+
+	if (msm_dsi_host_boot_stream_fits(msm_dsi->host, is_bonded_dsi) &&
+	    (!other || msm_dsi_host_boot_stream_fits(other->host, is_bonded_dsi)))
+		return;
+
+	if (priv->kms->funcs->end_boot_stream)
+		priv->kms->funcs->end_boot_stream(priv->kms);
+	msm_dsi_host_end_boot_stream(msm_dsi->host);
+	if (other)
+		msm_dsi_host_end_boot_stream(other->host);
+}
+
 static int
 dsi_mgr_phy_enable(int id,
 		   struct msm_dsi_phy_shared_timings shared_timings[DSI_MAX])
@@ -148,6 +174,7 @@ dsi_mgr_phy_enable(int id,
 	 */
 	if (IS_BONDED_DSI() && mdsi && sdsi) {
 		if (!mdsi->phy_enabled && !sdsi->phy_enabled) {
+			dsi_mgr_settle_boot_stream(mdsi, sdsi);
 			msm_dsi_host_reset_phy(mdsi->host);
 			msm_dsi_host_reset_phy(sdsi->host);
 
@@ -163,6 +190,7 @@ dsi_mgr_phy_enable(int id,
 			}
 		}
 	} else {
+		dsi_mgr_settle_boot_stream(msm_dsi, NULL);
 		msm_dsi_host_reset_phy(msm_dsi->host);
 		ret = enable_phy(msm_dsi, &shared_timings[id]);
 		if (ret)
@@ -496,7 +524,7 @@ int msm_dsi_manager_connector_init(struct msm_dsi *msm_dsi,
 int msm_dsi_manager_cmd_xfer(int id, const struct mipi_dsi_msg *msg)
 {
 	struct msm_dsi *msm_dsi = dsi_mgr_get_dsi(id);
-	struct msm_dsi *msm_dsi0 = dsi_mgr_get_dsi(DSI_0);
+	struct msm_dsi *msm_dsi1 = dsi_mgr_get_dsi(DSI_1);
 	struct mipi_dsi_host *host = msm_dsi->host;
 	bool is_read = (msg->rx_buf && msg->rx_len);
 	bool need_sync = (IS_SYNC_NEEDED() && !is_read);
@@ -507,14 +535,14 @@ int msm_dsi_manager_cmd_xfer(int id, const struct mipi_dsi_msg *msg)
 
 	/* In bonded master case, panel requires the same commands sent to
 	 * both DSI links. Host issues the command trigger to both links
-	 * when DSI_1 calls the cmd transfer function, no matter it happens
-	 * before or after DSI_0 cmd transfer.
+	 * when DSI_0 calls the cmd transfer function, no matter it happens
+	 * before or after DSI_1 cmd transfer.
 	 */
-	if (need_sync && (id == DSI_0))
+	if (need_sync && (id == DSI_1))
 		return is_read ? msg->rx_len : msg->tx_len;
 
-	if (need_sync && msm_dsi0) {
-		ret = msm_dsi_host_xfer_prepare(msm_dsi0->host, msg);
+	if (need_sync && msm_dsi1) {
+		ret = msm_dsi_host_xfer_prepare(msm_dsi1->host, msg);
 		if (ret) {
 			pr_err("%s: failed to prepare non-trigger host, %d\n",
 				__func__, ret);
@@ -533,8 +561,8 @@ int msm_dsi_manager_cmd_xfer(int id, const struct mipi_dsi_msg *msg)
 	msm_dsi_host_xfer_restore(host, msg);
 
 restore_host0:
-	if (need_sync && msm_dsi0)
-		msm_dsi_host_xfer_restore(msm_dsi0->host, msg);
+	if (need_sync && msm_dsi1)
+		msm_dsi_host_xfer_restore(msm_dsi1->host, msg);
 
 	return ret;
 }
@@ -542,14 +570,14 @@ restore_host0:
 bool msm_dsi_manager_cmd_xfer_trigger(int id, u32 dma_base, u32 len)
 {
 	struct msm_dsi *msm_dsi = dsi_mgr_get_dsi(id);
-	struct msm_dsi *msm_dsi0 = dsi_mgr_get_dsi(DSI_0);
+	struct msm_dsi *msm_dsi1 = dsi_mgr_get_dsi(DSI_1);
 	struct mipi_dsi_host *host = msm_dsi->host;
 
-	if (IS_SYNC_NEEDED() && (id == DSI_0))
+	if (IS_SYNC_NEEDED() && (id == DSI_1))
 		return false;
 
-	if (IS_SYNC_NEEDED() && msm_dsi0)
-		msm_dsi_host_cmd_xfer_commit(msm_dsi0->host, dma_base, len);
+	if (IS_SYNC_NEEDED() && msm_dsi1)
+		msm_dsi_host_cmd_xfer_commit(msm_dsi1->host, dma_base, len);
 
 	msm_dsi_host_cmd_xfer_commit(host, dma_base, len);
 
@@ -613,6 +641,20 @@ bool msm_dsi_is_bonded_dsi(struct msm_dsi *msm_dsi)
 bool msm_dsi_is_master_dsi(struct msm_dsi *msm_dsi)
 {
 	return IS_MASTER_DSI_LINK(msm_dsi->id);
+}
+
+/*
+ * True when the display's links go on sending the video stream the bootloader
+ * started: of a bonded pair, both.
+ */
+bool msm_dsi_boot_stream(struct msm_dsi *msm_dsi)
+{
+	struct msm_dsi *other_dsi = dsi_mgr_get_other_dsi(msm_dsi->id);
+
+	if (!msm_dsi->host->boot_stream)
+		return false;
+
+	return !IS_BONDED_DSI() || (other_dsi && other_dsi->host->boot_stream);
 }
 
 const char *msm_dsi_get_te_source(struct msm_dsi *msm_dsi)

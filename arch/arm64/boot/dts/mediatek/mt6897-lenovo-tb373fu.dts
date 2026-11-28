@@ -1,0 +1,341 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+/*
+ * Lenovo Idea Tab Pro (TB373FU)
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/pinctrl/mt65xx.h>
+#include "mt6897.dtsi"
+#include "mt6363.dtsi"
+#include "mt6368.dtsi"
+
+/ {
+	model = "Lenovo Idea Tab Pro";
+	compatible = "lenovo,tb373fu", "mediatek,mt6897";
+	chassis-type = "tablet";
+
+	/* Two chips drive the panel's LED strings; one brightness for both. */
+	backlight: backlight {
+		compatible = "led-backlight";
+		leds = <&backlight_led0>, <&backlight_led1>;
+		default-brightness-level = <512>;
+	};
+
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		bootargs = "console=tty0 fbcon=font:TER16x32 root=PARTUUID=0000004f-39c2-4488-9bb0-00cb43c9ccd4 rootfstype=ext4 rootwait rw init=/usr/lib/systemd/systemd panic=10 arm64.nomte clk_ignore_unused pd_ignore_unused";
+
+		fdt-handoff {
+			stock-compatible = "mediatek,MT6897";
+			stock-model = "MT8792";
+			/* Lenovo's bootloader passes this word on every boot. */
+			stock-bootargs = "lenovoraw_backup_size=0";
+		};
+
+		/* The bootloader's splash buffer; the panel runs in video mode. */
+		framebuffer0: framebuffer@fc16f000 {
+			compatible = "simple-framebuffer";
+			reg = <0 0xfc16f000 0 (2944 * 1840 * 4)>;
+			width = <2944>;
+			height = <1840>;
+			stride = <(2944 * 4)>;
+			format = "a8r8g8b8";
+		};
+	};
+
+	/* The radio die's reference clock, from the MT6685's clock buffer. */
+	conn_clk: clock-conn {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <52000000>;
+	};
+
+	panel_vddi: regulator-panel-vddi {
+		compatible = "regulator-fixed";
+		regulator-name = "panel_vddi";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&pio 63 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+	};
+
+	/* 8 GiB; the bootloader passes what is usable. */
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0 0x40000000 0x2 0x00000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* The GPUEB's shared memory, where the bootloader places it. */
+		gpueb_shared_memory: memory@7fe70000 {
+			reg = <0 0x7fe70000 0 0x4000>;
+			no-map;
+		};
+
+		/*
+		 * The bootloader allocates its MET buffer here on every boot and
+		 * leaves it alone across a warm reset, unlike its own ramoops
+		 * region, which it overwrites from expdb.
+		 */
+		ramoops@9f17f000 {
+			compatible = "ramoops";
+			reg = <0 0x9f17f000 0 0x100000>;
+			no-map;
+			record-size = <0x20000>;
+			console-size = <0x80000>;
+			pmsg-size = <0x40000>;
+		};
+
+		framebuffer@fc16f000 {
+			reg = <0 0xfc16f000 0 0x3e90000>;
+			no-map;
+		};
+
+		/* The bootloader loads the connectivity firmware here. */
+		consys_firmware: memory@8cc00000 {
+			reg = <0 0x8cc00000 0 0xd00000>;
+			no-map;
+		};
+
+		/*
+		 * The only memory the bootloader opens to the Wi-Fi core's DMA;
+		 * every Wi-Fi buffer bounces through it.
+		 */
+		wifi_dma: memory@8d900000 {
+			compatible = "restricted-dma-pool";
+			reg = <0 0x8d900000 0 0x1400000>;
+		};
+
+		/* Scanout buffers: the display reads physical memory. */
+		linux,cma {
+			compatible = "shared-dma-pool";
+			reusable;
+			size = <0 0x10000000>;
+			linux,cma-default;
+		};
+	};
+};
+
+&consys {
+	clocks = <&conn_clk>;
+	memory-region = <&consys_firmware>;
+	vcn13-supply = <&vcn13>;
+	vrf-io18-supply = <&vrf_io18>;
+	vant18-supply = <&vant18>;
+	vcn33-1-supply = <&vcn33_1>;
+	vcn33-2-supply = <&vcn33_2>;
+	status = "okay";
+};
+
+&dpu {
+	status = "okay";
+
+	panel: panel@0 {
+		compatible = "lenovo,tb373fu-tianma-nt36532", "novatek,nt36532";
+		reg = <0>;
+		reset-gpios = <&pio 41 GPIO_ACTIVE_LOW>;
+		vddi-supply = <&panel_vddi>;
+		avdd-supply = <&panel_avdd>;
+		avee-supply = <&panel_avee>;
+		backlight = <&backlight>;
+	};
+};
+
+&gpu {
+	status = "okay";
+};
+
+&gpufreq {
+	memory-region = <&gpueb_shared_memory>;
+	status = "okay";
+};
+
+&i2c3 {
+	status = "okay";
+
+	led-controller@36 {
+		compatible = "sgmicro,sgm37604a";
+		reg = <0x36>;
+
+		backlight_led1: led {
+			color = <LED_COLOR_ID_WHITE>;
+			function = LED_FUNCTION_BACKLIGHT;
+		};
+	};
+};
+
+&i2c5 {
+	clock-frequency = <1000000>;
+	status = "okay";
+};
+
+&i2c7 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	fuel-gauge@55 {
+		compatible = "mitsumi,mm8013";
+		reg = <0x55>;
+	};
+};
+
+&i2c13 {
+	status = "okay";
+
+	led-controller@36 {
+		compatible = "sgmicro,sgm37604a";
+		reg = <0x36>;
+
+		backlight_led0: led {
+			color = <LED_COLOR_ID_WHITE>;
+			function = LED_FUNCTION_BACKLIGHT;
+		};
+	};
+
+	/* The panel's bias supplies. */
+	regulator@3e {
+		compatible = "siliconmitus,sm5109", "ti,tps65132";
+		reg = <0x3e>;
+
+		panel_avdd: outp {
+			regulator-name = "panel_avdd";
+			regulator-min-microvolt = <5800000>;
+			regulator-max-microvolt = <5800000>;
+			enable-gpios = <&pio 187 GPIO_ACTIVE_HIGH>;
+			regulator-boot-on;
+		};
+
+		panel_avee: outn {
+			regulator-name = "panel_avee";
+			regulator-min-microvolt = <5800000>;
+			regulator-max-microvolt = <5800000>;
+			enable-gpios = <&pio 186 GPIO_ACTIVE_HIGH>;
+			regulator-boot-on;
+		};
+	};
+};
+
+&keypad {
+	keypad,num-rows = <1>;
+	keypad,num-columns = <1>;
+	linux,keymap = <MATRIX_KEY(0, 0, KEY_VOLUMEUP)>;
+	debounce-delay-ms = <32>;
+	status = "okay";
+};
+
+/* The panel's lanes run with the drive and de-emphasis of the stock setup. */
+&mipi_tx0 {
+	drive-strength-microamp = <5200>;
+	mediatek,de-emphasis;
+	status = "okay";
+};
+
+&mipi_tx1 {
+	drive-strength-microamp = <5200>;
+	mediatek,de-emphasis;
+	status = "okay";
+};
+
+/* The PMIC's home key input is the volume-down key. */
+&mt6363_home_key {
+	linux,keycodes = <KEY_VOLUMEDOWN>;
+};
+
+/* The connectivity rails, for the MT6637 radio die of this board. */
+&mt6363_regulators {
+	vcn13: vcn13 {
+		regulator-name = "vcn13";
+		regulator-min-microvolt = <1350000>;
+		regulator-max-microvolt = <1350000>;
+	};
+
+	vrf_io18: vrf-io18 {
+		regulator-name = "vrf-io18";
+		regulator-min-microvolt = <1700000>;
+		regulator-max-microvolt = <1700000>;
+	};
+};
+
+&mt6368_regulators {
+	vant18: vant18 {
+		regulator-name = "vant18";
+	};
+
+	vcn33_1: vcn33-1 {
+		regulator-name = "vcn33-1";
+	};
+
+	vcn33_2: vcn33-2 {
+		regulator-name = "vcn33-2";
+	};
+};
+
+&pio {
+	spi2_pins: spi2-pins {
+		pins-bus {
+			pinmux = <(MTK_PIN_NO(11) | 1)>, /* SPI2_CLK */
+				 <(MTK_PIN_NO(12) | 1)>, /* SPI2_CSB */
+				 <(MTK_PIN_NO(13) | 1)>, /* SPI2_MI */
+				 <(MTK_PIN_NO(14) | 1)>; /* SPI2_MO */
+			drive-strength = <6>;
+		};
+	};
+};
+
+&spi2 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&spi2_pins>;
+	status = "okay";
+
+	/* The touch side of the panel's NT36532; it runs while the panel does. */
+	touchscreen@0 {
+		compatible = "novatek,NVT-ts-spi";
+		reg = <0>;
+		spi-max-frequency = <9600000>;
+		/* It misses a command whose clock starts right after the select. */
+		spi-cs-setup-delay-ns = <100>;
+		irq-gpios = <&pio 9 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&pio 60 GPIO_ACTIVE_LOW>;
+		novatek,pen-support;
+		panel = <&panel>;
+		firmware-name = "novatek_ts_fw_tm.bin";
+		touchscreen-size-x = <18400>;
+		touchscreen-size-y = <29440>;
+		touchscreen-inverted-x;
+		touchscreen-swapped-x-y;
+	};
+};
+
+&ssusb {
+	dr_mode = "peripheral";
+	maximum-speed = "high-speed";
+	mediatek,force-vbus;
+	status = "okay";
+};
+
+&ufshci {
+	status = "okay";
+};
+
+&wifi {
+	memory-region = <&wifi_dma>;
+	/* Copied from the nvdata partition at boot */
+	firmware-name = "mediatek/tb373fu-wifi-nvram.bin";
+	status = "okay";
+};
+
+&xsphy {
+	status = "okay";
+};

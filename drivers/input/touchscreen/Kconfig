@@ -12,6 +12,8 @@ menuconfig INPUT_TOUCHSCREEN
 
 if INPUT_TOUCHSCREEN
 
+source "drivers/input/touchscreen/nt36536/Kconfig"
+
 config TOUCHSCREEN_88PM860X
 	tristate "Marvell 88PM860x touchscreen"
 	depends on MFD_88PM860X
@@ -597,6 +599,16 @@ config TOUCHSCREEN_WACOM_W8001
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called wacom_w8001.
+
+config TOUCHSCREEN_WACOM_W9021
+	tristate "Wacom W9021 EMR digitizer (Samsung S Pen)"
+	depends on I2C
+	help
+	  Say Y here for the Wacom W9021 pen digitizer with Samsung's
+	  firmware, as on the Galaxy Tab S7 FE (S Pen).
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called wacom_w9021.
 
 config TOUCHSCREEN_WACOM_I2C
 	tristate "Wacom Tablet support (I2C)"
@@ -1242,11 +1254,12 @@ config TOUCHSCREEN_ST1232
 
 config TOUCHSCREEN_STMFTS
 	tristate "STMicroelectronics STMFTS touchscreen"
-	depends on I2C
+	depends on I2C || SPI_MASTER
+	depends on I2C || !I2C
 	depends on LEDS_CLASS
 	help
 	  Say Y here if you want support for STMicroelectronics
-	  STMFTS touchscreen.
+	  STMFTS touchscreen (FTS4 on I2C, FTS5 on I2C or SPI).
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called stmfts.
@@ -1309,6 +1322,19 @@ config TOUCHSCREEN_SX8654
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called sx8654.
+
+config TOUCHSCREEN_SYNAPTICS_TCM_SPI
+	tristate "Synaptics TouchComm SPI touchscreen"
+	depends on SPI
+	depends on DRM || !DRM
+	help
+	  Say Y here if you have a Synaptics touchscreen controller that
+	  speaks the TouchComm protocol over SPI, such as the S3910.
+
+	  If unsure, say N.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called synaptics_tcm_spi.
 
 config TOUCHSCREEN_TPS6507X
 	tristate "TPS6507x based touchscreens"

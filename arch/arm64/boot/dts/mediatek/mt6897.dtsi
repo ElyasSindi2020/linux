@@ -1,0 +1,575 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+/*
+ * MediaTek MT6897 (Dimensity 8300)
+ *
+ * Clocks, power domains and regulators are left as the bootloader set
+ * them up until this SoC has drivers for them.
+ */
+
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/phy/phy.h>
+#include <dt-bindings/power/mediatek,mt6897-power.h>
+
+#include "mt6897-pinfunc.h"
+
+/ {
+	compatible = "mediatek,mt6897";
+	interrupt-parent = <&gic>;
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	aliases {
+		spmi0 = &spmi;
+	};
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu0: cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a510";
+			reg = <0x000>;
+			enable-method = "psci";
+			performance-domains = <&performance 0>;
+			capacity-dmips-mhz = <338>;
+		};
+
+		cpu1: cpu@100 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a510";
+			reg = <0x100>;
+			enable-method = "psci";
+			performance-domains = <&performance 0>;
+			capacity-dmips-mhz = <338>;
+		};
+
+		cpu2: cpu@200 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a510";
+			reg = <0x200>;
+			enable-method = "psci";
+			performance-domains = <&performance 0>;
+			capacity-dmips-mhz = <338>;
+		};
+
+		cpu3: cpu@300 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a510";
+			reg = <0x300>;
+			enable-method = "psci";
+			performance-domains = <&performance 0>;
+			capacity-dmips-mhz = <338>;
+		};
+
+		cpu4: cpu@400 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a715";
+			reg = <0x400>;
+			enable-method = "psci";
+			performance-domains = <&performance 1>;
+			capacity-dmips-mhz = <1080>;
+		};
+
+		cpu5: cpu@500 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a715";
+			reg = <0x500>;
+			enable-method = "psci";
+			performance-domains = <&performance 1>;
+			capacity-dmips-mhz = <1080>;
+		};
+
+		cpu6: cpu@600 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a715";
+			reg = <0x600>;
+			enable-method = "psci";
+			performance-domains = <&performance 1>;
+			capacity-dmips-mhz = <1080>;
+		};
+
+		cpu7: cpu@700 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a715";
+			reg = <0x700>;
+			enable-method = "psci";
+			performance-domains = <&performance 2>;
+			capacity-dmips-mhz = <1080>;
+		};
+
+		cpu-map {
+			cluster0 {
+				core0 {
+					cpu = <&cpu0>;
+				};
+
+				core1 {
+					cpu = <&cpu1>;
+				};
+
+				core2 {
+					cpu = <&cpu2>;
+				};
+
+				core3 {
+					cpu = <&cpu3>;
+				};
+			};
+
+			cluster1 {
+				core0 {
+					cpu = <&cpu4>;
+				};
+
+				core1 {
+					cpu = <&cpu5>;
+				};
+
+				core2 {
+					cpu = <&cpu6>;
+				};
+			};
+
+			cluster2 {
+				core0 {
+					cpu = <&cpu7>;
+				};
+			};
+		};
+	};
+
+	clk26m: oscillator-26m {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <26000000>;
+		clock-output-names = "clk26m";
+	};
+
+	/* The rates the bootloader sets, until topckgen has a driver. */
+	i2c_ck: clock-i2c {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <124800000>;
+		clock-output-names = "i2c_ck";
+	};
+
+	peri_faxi_ck: clock-peri-faxi {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <156000000>;
+		clock-output-names = "peri_faxi_ck";
+	};
+
+	univpll_d6_d2: clock-univpll-d6-d2 {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <208000000>;
+		clock-output-names = "univpll_d6_d2";
+	};
+
+	spi2_ck: clock-spi2 {
+		compatible = "fixed-factor-clock";
+		#clock-cells = <0>;
+		clocks = <&univpll_d6_d2>;
+		clock-div = <1>;
+		clock-mult = <1>;
+		clock-output-names = "spi2_ck";
+	};
+
+	psci {
+		compatible = "arm,psci-1.0";
+		method = "smc";
+	};
+
+	timer {
+		compatible = "arm,armv8-timer";
+		interrupts = <GIC_PPI 13 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_PPI 14 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_PPI 11 IRQ_TYPE_LEVEL_HIGH 0>,
+			     <GIC_PPI 10 IRQ_TYPE_LEVEL_HIGH 0>;
+		clock-frequency = <13000000>;
+	};
+
+	soc {
+		compatible = "simple-bus";
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* Run by the MCUPM firmware, which publishes its tables here. */
+		performance: performance-controller@11bc10 {
+			compatible = "mediatek,mt6897-cpufreq-hw";
+			reg = <0 0x0011bc10 0 0x120>, <0 0x0011bd30 0 0x120>,
+			      <0 0x0011be50 0 0x120>;
+			#performance-domain-cells = <1>;
+		};
+
+		gic: interrupt-controller@c400000 {
+			compatible = "arm,gic-v3";
+			reg = <0 0x0c400000 0 0x40000>,
+			      <0 0x0c440000 0 0x200000>;
+			#interrupt-cells = <4>;
+			#redistributor-regions = <1>;
+			interrupt-controller;
+			interrupts = <GIC_PPI 9 IRQ_TYPE_LEVEL_HIGH 0>;
+
+			ppi-partitions {
+				ppi_cluster0: interrupt-partition-0 {
+					affinity = <&cpu0 &cpu1 &cpu2 &cpu3>;
+				};
+
+				ppi_cluster1: interrupt-partition-1 {
+					affinity = <&cpu4 &cpu5 &cpu6 &cpu7>;
+				};
+			};
+		};
+
+		pio: pinctrl@10005000 {
+			compatible = "mediatek,mt6897-pinctrl";
+			reg = <0 0x10005000 0 0x1000>,
+			      <0 0x11b20000 0 0x1000>,
+			      <0 0x11c00000 0 0x1000>,
+			      <0 0x11d30000 0 0x1000>,
+			      <0 0x11d40000 0 0x1000>,
+			      <0 0x11d50000 0 0x1000>,
+			      <0 0x11ea0000 0 0x1000>,
+			      <0 0x11eb0000 0 0x1000>,
+			      <0 0x11f20000 0 0x1000>,
+			      <0 0x11f30000 0 0x1000>,
+			      <0 0x11ce0000 0 0x1000>,
+			      <0 0x11de0000 0 0x1000>,
+			      <0 0x11e90000 0 0x1000>,
+			      <0 0x11fe0000 0 0x1000>,
+			      <0 0x1c01e000 0 0x1000>;
+			reg-names = "base", "rt", "rm", "bl", "bm", "br", "lb", "lt",
+				    "tm", "tl", "eint0", "eint1", "eint2", "eint3",
+				    "eint4";
+			gpio-controller;
+			#gpio-cells = <2>;
+			gpio-ranges = <&pio 0 0 232>;
+			interrupt-controller;
+			interrupts = <GIC_SPI 309 IRQ_TYPE_LEVEL_HIGH 0>;
+			#interrupt-cells = <2>;
+
+			conn_pins: conn-pins {
+				pins-bus {
+					pinmux = <PINMUX_GPIO192__FUNC_CONN_TOP_CLK>,
+						 <PINMUX_GPIO195__FUNC_CONN_WF_CTRL0>,
+						 <PINMUX_GPIO196__FUNC_CONN_WF_CTRL1>,
+						 <PINMUX_GPIO197__FUNC_CONN_WF_CTRL2>,
+						 <PINMUX_GPIO198__FUNC_CONN_WF_CTRL3>,
+						 <PINMUX_GPIO199__FUNC_CONN_WF_CTRL4>,
+						 <PINMUX_GPIO200__FUNC_CONN_WB_PTA>,
+						 <PINMUX_GPIO201__FUNC_CONN_BT_CLK>;
+					drive-strength = <4>;
+					bias-pull-down = <MTK_PUPD_SET_R1R0_01>;
+				};
+
+				pins-data {
+					pinmux = <PINMUX_GPIO193__FUNC_CONN_TOP_DATA>,
+						 <PINMUX_GPIO202__FUNC_CONN_BT_DATA>;
+					drive-strength = <4>;
+					bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+				};
+
+				pins-reset {
+					pinmux = <PINMUX_GPIO194__FUNC_CONN_HRST_B>;
+					bias-pull-down;
+				};
+			};
+
+			conn_sleep_pins: conn-sleep-pins {
+				pins-reset {
+					pinmux = <PINMUX_GPIO194__FUNC_GPIO194>;
+					bias-pull-down;
+				};
+
+				pins {
+					pinmux = <PINMUX_GPIO192__FUNC_GPIO192>,
+						 <PINMUX_GPIO193__FUNC_GPIO193>,
+						 <PINMUX_GPIO195__FUNC_GPIO195>,
+						 <PINMUX_GPIO196__FUNC_GPIO196>,
+						 <PINMUX_GPIO197__FUNC_GPIO197>,
+						 <PINMUX_GPIO198__FUNC_GPIO198>,
+						 <PINMUX_GPIO199__FUNC_GPIO199>,
+						 <PINMUX_GPIO200__FUNC_GPIO200>,
+						 <PINMUX_GPIO201__FUNC_GPIO201>,
+						 <PINMUX_GPIO202__FUNC_GPIO202>;
+					bias-pull-down = <MTK_PUPD_SET_R1R0_01>;
+				};
+			};
+		};
+
+		ifrbus_ao: syscon@1002c000 {
+			compatible = "mediatek,mt6897-ifrbus-ao", "syscon";
+			reg = <0 0x1002c000 0 0x1000>;
+		};
+
+		spi2: spi@11012000 {
+			compatible = "mediatek,mt6897-spi", "mediatek,mt6991-spi";
+			reg = <0 0x11012000 0 0x100>;
+			interrupts = <GIC_SPI 244 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&univpll_d6_d2>, <&spi2_ck>, <&spi2_ck>;
+			clock-names = "parent-clk", "sel-clk", "spi-clk";
+			mediatek,pad-select = <0>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		ssusb: usb@11201000 {
+			compatible = "mediatek,mt6897-mtu3", "mediatek,mtu3";
+			reg = <0 0x11201000 0 0x2e00>, <0 0x11203e00 0 0x100>;
+			reg-names = "mac", "ippc";
+			interrupts = <GIC_SPI 160 IRQ_TYPE_LEVEL_HIGH 0>;
+			phys = <&u2port0 PHY_TYPE_USB2>;
+			/* The USB3 port needs the Type-C mux, which has no driver yet. */
+			mediatek,u3p-dis-msk = <1>;
+			status = "disabled";
+		};
+
+		ufshci: ufshci@112b0000 {
+			compatible = "mediatek,mt8183-ufshci";
+			reg = <0 0x112b0000 0 0x3000>;
+			interrupts = <GIC_SPI 168 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 177 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 178 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 179 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 180 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 181 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 182 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 183 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 184 IRQ_TYPE_LEVEL_HIGH 0>;
+			mediatek,ufs-pmc-via-fastauto;
+			mediatek,ufs-tx-skew-fix;
+			mediatek,ufs-broken-rtc;
+			mediatek,ufs-rtff-mtcmos;
+			status = "disabled";
+		};
+
+		i2c13: i2c@11cc3000 {
+			compatible = "mediatek,mt6897-i2c", "mediatek,mt8188-i2c";
+			reg = <0 0x11cc3000 0 0x1000>, <0 0x11300b00 0 0x80>;
+			interrupts = <GIC_SPI 199 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&i2c_ck>, <&peri_faxi_ck>;
+			clock-names = "main", "dma";
+			clock-div = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		i2c7: i2c@11d02000 {
+			compatible = "mediatek,mt6897-i2c", "mediatek,mt8188-i2c";
+			reg = <0 0x11d02000 0 0x1000>, <0 0x11300680 0 0x100>;
+			interrupts = <GIC_SPI 193 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&i2c_ck>, <&peri_faxi_ck>;
+			clock-names = "main", "dma";
+			clock-div = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		xsphy: xs-phy@11e40000 {
+			compatible = "mediatek,mt6897-xsphy", "mediatek,xsphy";
+			#address-cells = <1>;
+			#size-cells = <1>;
+			ranges = <0 0 0x11e40000 0x1000>;
+			status = "disabled";
+
+			u2port0: usb-phy@0 {
+				reg = <0 0x400>;
+				clocks = <&clk26m>;
+				clock-names = "ref";
+				#phy-cells = <1>;
+			};
+		};
+
+		mipi_tx0: dsi-phy@11e50000 {
+			compatible = "mediatek,mt6897-mipi-tx",
+				     "mediatek,mt8196-mipi-tx";
+			reg = <0 0x11e50000 0 0x1000>;
+			clocks = <&clk26m>;
+			clock-output-names = "mipi_tx0_pll";
+			#clock-cells = <0>;
+			#phy-cells = <0>;
+			status = "disabled";
+		};
+
+		mipi_tx1: dsi-phy@11e60000 {
+			compatible = "mediatek,mt6897-mipi-tx",
+				     "mediatek,mt8196-mipi-tx";
+			reg = <0 0x11e60000 0 0x1000>;
+			clocks = <&clk26m>;
+			clock-output-names = "mipi_tx1_pll";
+			#clock-cells = <0>;
+			#phy-cells = <0>;
+			status = "disabled";
+		};
+
+		i2c3: i2c@11f00000 {
+			compatible = "mediatek,mt6897-i2c", "mediatek,mt8188-i2c";
+			reg = <0 0x11f00000 0 0x1000>, <0 0x11300400 0 0x80>;
+			interrupts = <GIC_SPI 189 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&i2c_ck>, <&peri_faxi_ck>;
+			clock-names = "main", "dma";
+			clock-div = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		i2c5: i2c@11f01000 {
+			compatible = "mediatek,mt6897-i2c", "mediatek,mt8188-i2c";
+			reg = <0 0x11f01000 0 0x1000>, <0 0x11300580 0 0x80>;
+			interrupts = <GIC_SPI 191 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&i2c_ck>, <&peri_faxi_ck>;
+			clock-names = "main", "dma";
+			clock-div = <1>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		gpu: gpu@13000000 {
+			compatible = "mediatek,mt6897-mali", "arm,mali-valhall-csf";
+			reg = <0 0x13000000 0 0x480000>;
+			clocks = <&gpufreq 0>, <&gpufreq 1>;
+			clock-names = "core", "stacks";
+			interrupts = <GIC_SPI 586 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 585 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 584 IRQ_TYPE_LEVEL_HIGH 0>;
+			interrupt-names = "job", "mmu", "gpu";
+			nvmem-cells = <&gpu_shader_present>;
+			nvmem-cell-names = "shader-present";
+			power-domains = <&gpufreq>;
+			status = "disabled";
+		};
+
+		/* The GPUEB needs its shared memory, which the board reserves. */
+		gpufreq: power-controller@13c2fd1c {
+			compatible = "mediatek,mt6897-gpufreq";
+			reg = <0 0x13c2fd1c 0 0x64>;
+			reg-names = "gpr";
+			mboxes = <&gpueb_mbox 0>, <&gpueb_mbox 1>, <&gpueb_mbox 2>,
+				 <&gpueb_mbox 3>, <&gpueb_mbox 4>, <&gpueb_mbox 5>,
+				 <&gpueb_mbox 7>;
+			mbox-names = "fast-dvfs-event", "gpufreq", "sleep", "timer",
+				     "fhctl", "ccf", "fast-dvfs";
+			#clock-cells = <1>;
+			#nvmem-cell-cells = <0>;
+			#power-domain-cells = <0>;
+			status = "disabled";
+
+			gpu_shader_present: shader-present {
+			};
+		};
+
+		gpueb_mbox: mailbox@13c2fd80 {
+			compatible = "mediatek,mt6897-gpueb-mbox";
+			reg = <0 0x13c2fd80 0 0x280>, <0 0x13c62000 0 0x7c>;
+			reg-names = "data", "ctl";
+			interrupts = <GIC_SPI 588 IRQ_TYPE_LEVEL_HIGH 0>;
+			#mbox-cells = <1>;
+		};
+
+		dpu: display-controller@14000000 {
+			compatible = "mediatek,mt6897-dpu";
+			reg = <0 0x14000000 0 0xe000>, <0 0x14200000 0 0xe000>,
+			      <0 0x14400000 0 0x3000>, <0 0x14600000 0 0x3000>;
+			reg-names = "dispsys0", "dispsys1", "ovlsys0", "ovlsys1";
+			interrupts = <GIC_SPI 387 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 431 IRQ_TYPE_LEVEL_HIGH 0>;
+			interrupt-names = "ovl0", "ovl1";
+			clocks = <&mipi_tx0>, <&mipi_tx1>;
+			clock-names = "dsi0-hs", "dsi1-hs";
+			phys = <&mipi_tx0>, <&mipi_tx1>;
+			phy-names = "dsi0", "dsi1";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		/* The board describes the rails, the clock and the memory. */
+		consys: connectivity@18000000 {
+			compatible = "mediatek,mt6897-consys";
+			reg = <0 0x18000000 0 0x700000>;
+			ranges = <0 0 0x18000000 0x700000>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			power-domains = <&spm MT6897_POWER_DOMAIN_CONN>;
+			pinctrl-names = "default", "sleep";
+			pinctrl-0 = <&conn_pins>;
+			pinctrl-1 = <&conn_sleep_pins>;
+			status = "disabled";
+
+			wifi: wifi@0 {
+				compatible = "mediatek,mt6897-wifi";
+				reg = <0 0x700000>;
+				interrupts = <GIC_SPI 889 IRQ_TYPE_LEVEL_HIGH 0>;
+				status = "disabled";
+			};
+		};
+
+		syscon@1c001000 {
+			compatible = "mediatek,mt6897-scpsys", "syscon", "simple-mfd";
+			reg = <0 0x1c001000 0 0x1000>;
+
+			spm: power-controller {
+				compatible = "mediatek,mt6897-power-controller";
+				access-controllers = <&ifrbus_ao>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+				#power-domain-cells = <1>;
+
+				power-domain@MT6897_POWER_DOMAIN_CONN {
+					reg = <MT6897_POWER_DOMAIN_CONN>;
+					#power-domain-cells = <0>;
+				};
+			};
+		};
+
+		watchdog: watchdog@1c00a000 {
+			compatible = "mediatek,mt6897-wdt", "mediatek,mt6589-wdt";
+			reg = <0 0x1c00a000 0 0x100>;
+			/* An external reset cuts the power to RAM and loses pstore. */
+			mediatek,disable-extrst;
+		};
+
+		keypad: keypad@1c00e000 {
+			compatible = "mediatek,mt6897-keypad",
+				     "mediatek,mt6779-keypad";
+			reg = <0 0x1c00e000 0 0x1000>;
+			interrupts = <GIC_SPI 138 IRQ_TYPE_EDGE_RISING 0>;
+			clocks = <&clk26m>;
+			clock-names = "kpd";
+			status = "disabled";
+		};
+
+		spmi-arbiter@1cc00000 {
+			compatible = "mediatek,mt6897-spmi", "mediatek,mt8196-spmi";
+			ranges = <0 0 0x1cc00000 0x7000>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			/* The bus of the main PMICs. */
+			spmi: spmi@4000 {
+				reg = <0x4000 0x900>, <0x1000 0x100>;
+				reg-names = "pmif", "spmimst";
+				interrupts-extended = <&pio 248 IRQ_TYPE_LEVEL_HIGH>;
+				interrupt-names = "rcs";
+				interrupt-controller;
+				#interrupt-cells = <3>;
+				/* The bootloader keeps them running. */
+				clocks = <&clk26m>, <&clk26m>, <&clk26m>;
+				clock-names = "pmif_sys_ck", "pmif_tmr_ck",
+					      "spmimst_clk_mux";
+				#address-cells = <2>;
+				#size-cells = <0>;
+			};
+		};
+	};
+};

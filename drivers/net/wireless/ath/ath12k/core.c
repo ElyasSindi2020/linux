@@ -32,6 +32,14 @@ EXPORT_SYMBOL(ath12k_debug_mask);
 
 bool ath12k_ftm_mode;
 module_param_named(ftm_mode, ath12k_ftm_mode, bool, 0444);
+
+/* DRV-DEBUG: temporary knobs for the PCIe DRV wake bring-up. */
+int ath12k_wow_flags = -1;
+module_param_named(wow_flags, ath12k_wow_flags, int, 0644);
+EXPORT_SYMBOL(ath12k_wow_flags);
+int ath12k_wow_d0 = -1;
+module_param_named(wow_d0, ath12k_wow_d0, int, 0644);
+EXPORT_SYMBOL(ath12k_wow_d0);
 MODULE_PARM_DESC(ftm_mode, "Boots up in factory test mode");
 EXPORT_SYMBOL(ath12k_ftm_mode);
 
@@ -74,6 +82,36 @@ ath12k_mem_profile_based_param ath12k_mem_profile_based_param[] = {
 	},
 };
 
+/*
+ * On these machines the OS cannot control the WCN7850 hardware rfkill
+ * input, which reads as "radio off", so hardware rfkill must stay
+ * disabled. Ideally this would come from the connector node of the board
+ * DT, but that binding does not exist yet.
+ */
+static const struct ath12k_core_broken_rfkill_table {
+	enum ath12k_hw_rev hw_rev;
+	const char *compatible;
+} ath12k_core_broken_rfkill_table[] = {
+	{ ATH12K_HW_WCN7850_HW20, "microsoft,denali" },
+	{ ATH12K_HW_WCN7850_HW20, "microsoft,romulus13" },
+	{ ATH12K_HW_WCN7850_HW20, "microsoft,romulus15" },
+	{ ATH12K_HW_WCN7850_HW20, "oneplus,aston" },
+	{ /* Sentinel */ }
+};
+
+static bool ath12k_core_rfkill_is_broken(struct ath12k_base *ab)
+{
+	const struct ath12k_core_broken_rfkill_table *entry;
+
+	for (entry = ath12k_core_broken_rfkill_table; entry->compatible; entry++) {
+		if (ab->hw_rev == entry->hw_rev &&
+		    of_machine_is_compatible(entry->compatible))
+			return true;
+	}
+
+	return false;
+}
+
 static int ath12k_core_rfkill_config(struct ath12k_base *ab)
 {
 	struct ath12k *ar;
@@ -83,6 +121,9 @@ static int ath12k_core_rfkill_config(struct ath12k_base *ab)
 		return 0;
 
 	if (ath12k_acpi_get_disable_rfkill(ab))
+		return 0;
+
+	if (ath12k_core_rfkill_is_broken(ab))
 		return 0;
 
 	for (i = 0; i < ab->num_radios; i++) {
@@ -182,6 +223,14 @@ int ath12k_core_suspend_late(struct ath12k_base *ab)
 	return 0;
 }
 EXPORT_SYMBOL(ath12k_core_suspend_late);
+
+/* Suspended into wake-on-WLAN: the firmware keeps running, MHI is in M3. */
+bool ath12k_core_wow_suspended(struct ath12k_base *ab)
+{
+	return ab->hw_params->supports_suspend &&
+	       ath12k_core_continue_suspend_resume(ab) == 0;
+}
+EXPORT_SYMBOL(ath12k_core_wow_suspended);
 
 int ath12k_core_resume_early(struct ath12k_base *ab)
 {
@@ -946,6 +995,13 @@ static int ath12k_core_start(struct ath12k_base *ab)
 		if (ret) {
 			ath12k_err(ab, "failed to send dbs mode: %d\n", ret);
 			goto err_reo_cleanup;
+		}
+		if (of_property_read_bool(ab->dev->of_node, "qcom,no-dbs")) {
+			ret = ath12k_wmi_disable_dbs(ab);
+			if (ret) {
+				ath12k_err(ab, "failed to disable dbs: %d\n", ret);
+				goto err_reo_cleanup;
+			}
 		}
 	}
 

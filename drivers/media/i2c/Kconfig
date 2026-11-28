@@ -310,6 +310,17 @@ config VIDEO_IMX678
 	  To compile this driver as a module, choose M here: the
 	  module will be called imx678.
 
+config VIDEO_IMX890
+	tristate "Sony IMX890 sensor support"
+	depends on GPIOLIB
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the Sony
+	  IMX890 camera.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called imx890.
+
 config VIDEO_MAX9271_LIB
 	tristate
 
@@ -445,6 +456,17 @@ config VIDEO_OV02C10
 	  To compile this driver as a module, choose M here: the
 	  module will be called ov02c10.
 
+config VIDEO_OV02F10
+	tristate "OmniVision OV02F10 sensor support"
+	depends on GPIOLIB
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the OmniVision
+	  OV02F10 camera.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called ov02f10.
+
 config VIDEO_OV08D10
         tristate "OmniVision OV08D10 sensor support"
         help
@@ -474,6 +496,17 @@ config VIDEO_OV13B10
 	help
 	  This is a Video4Linux2 sensor driver for the OmniVision
 	  OV13B10 camera.
+
+config VIDEO_OV16A1Q
+	tristate "OmniVision OV16A1Q sensor support"
+	depends on GPIOLIB
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the OmniVision
+	  OV16A1Q camera.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called ov16a1q.
 
 config VIDEO_OV2640
 	tristate "OmniVision OV2640 sensor support"
@@ -557,6 +590,28 @@ config VIDEO_OV4689
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called ov4689.
+
+config VIDEO_OV50D40
+	tristate "OmniVision OV50D40 sensor support"
+	depends on GPIOLIB
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the OmniVision
+	  OV50D40 camera.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called ov50d40.
+
+config VIDEO_OV50E40
+	tristate "OmniVision OV50E40 sensor support"
+	depends on GPIOLIB
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the OmniVision
+	  OV50E40 camera.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called ov50e40.
 
 config VIDEO_OV5640
 	tristate "OmniVision OV5640 sensor support"
@@ -804,6 +859,16 @@ config VIDEO_S5K3M5
 	  To compile this driver as a module, choose M here: the
 	  module will be called s5k3m5.
 
+config VIDEO_S5K3P9
+	tristate "Samsung S5K3P9 sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a V4L2 sensor driver for Samsung S5K3P9 16MP raw
+	  camera sensor.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called s5k3p9.
+
 config VIDEO_S5K5BAF
 	tristate "Samsung S5K5BAF sensor support"
 	help
@@ -816,6 +881,16 @@ config VIDEO_S5K6A3
 	  This is a V4L2 sensor driver for Samsung S5K6A3 raw
 	  camera sensor.
 
+config VIDEO_S5KGNJ
+	tristate "Samsung S5KGNJ sensor support"
+	select V4L2_CCI_I2C
+	help
+	  This is a V4L2 sensor driver for the Samsung S5KGNJ 50MP raw
+	  camera sensor on a MIPI C-PHY link.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called s5kgnj.
+
 config VIDEO_S5KJN1
 	tristate "Samsung S5KJN1 sensor support"
 	select V4L2_CCI_I2C
@@ -825,6 +900,17 @@ config VIDEO_S5KJN1
 
 	  To compile this driver as a module, choose M here: the
 	  module will be called s5kjn1.
+
+config VIDEO_SMARTSENS_CS
+	tristate "SmartSens CS-series sensor support"
+	depends on GPIOLIB
+	select V4L2_CCI_I2C
+	help
+	  This is a Video4Linux2 sensor driver for the SmartSens 13 MP and
+	  8 MP phone camera sensors with chip IDs 0xc658 and 0xd154.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called smartsens-cs.
 
 config VIDEO_T4KA3
 	tristate "Toshiba T4KA3 sensor support"
@@ -940,6 +1026,16 @@ config VIDEO_DW9768
 	  DW9768 is a 10 bit DAC with 100mA output current sink
 	  capability. This is designed for linear control of
 	  voice coil motors, controlled via I2C serial interface.
+
+config VIDEO_DW9785
+	tristate "DW9785 lens focus support"
+	select V4L2_CCI_I2C
+	help
+	  This is a driver for the focus of the Dongwoon DW9785 lens
+	  controller, which also drives optical image stabilisation.
+
+	  To compile this driver as a module, choose M here: the
+	  module will be called dw9785.
 
 config VIDEO_DW9807_VCM
 	tristate "DW9807 lens voice coil support"

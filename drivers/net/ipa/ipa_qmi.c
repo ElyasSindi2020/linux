@@ -4,7 +4,9 @@
  * Copyright (C) 2018-2024 Linaro Ltd.
  */
 
+#include <linux/limits.h>
 #include <linux/qrtr.h>
+#include <linux/sizes.h>
 #include <linux/string.h>
 #include <linux/types.h>
 
@@ -12,6 +14,7 @@
 #include "ipa_mem.h"
 #include "ipa_modem.h"
 #include "ipa_qmi_msg.h"
+#include "ipa_uc.h"
 
 /**
  * DOC: AP/Modem QMI Handshake
@@ -75,6 +78,10 @@
 #define IPA_MODEM_SVC_VERS		1
 
 #define QMI_INIT_DRIVER_TIMEOUT		60000	/* A minute in milliseconds */
+
+#define IPA_FNR_COUNTER_SIZE		16	/* Bytes per FnR counter */
+
+#define IPA_SMEM_PER_STATS_SIZE		SZ_2K	/* Peripheral statistics */
 
 /* Send an INIT_COMPLETE indication message to the modem */
 static void ipa_server_init_complete(struct ipa_qmi *ipa_qmi)
@@ -145,6 +152,9 @@ static void ipa_qmi_ready(struct ipa_qmi *ipa_qmi)
 	ret = ipa_modem_start(ipa);
 	if (ret)
 		dev_err(ipa->dev, "error %d starting modem\n", ret);
+
+	/* The modem handshake is complete; it no longer needs proxy power */
+	ipa_uc_power_modem_done(ipa);
 }
 
 /* All QMI clients from the modem node are gone (modem shut down or crashed). */
@@ -281,6 +291,8 @@ init_modem_driver_req(struct ipa_qmi *ipa_qmi)
 {
 	struct ipa *ipa = container_of(ipa_qmi, struct ipa, qmi);
 	u32 modem_route_count = ipa->modem_route_count;
+	u32 modem_fnr_start = ipa->modem_fnr_start;
+	u32 modem_fnr_count = ipa->modem_fnr_count;
 	static struct ipa_init_modem_driver_req req;
 	const struct ipa_mem *mem;
 
@@ -391,6 +403,34 @@ init_modem_driver_req(struct ipa_qmi *ipa_qmi)
 				ipa->mem_offset + mem->offset;
 			req.hw_stats_drop_size_valid = 1;
 			req.hw_stats_drop_size = ipa->mem_offset + mem->size;
+		}
+	}
+
+	/* Tell the modem which filter and route statistics counters it owns */
+	mem = ipa_mem_find(ipa, IPA_MEM_STATS_FILTER_ROUTE);
+	if (modem_fnr_count && mem && mem->size >=
+	    (modem_fnr_start + modem_fnr_count) * IPA_FNR_COUNTER_SIZE) {
+		req.hw_stats_filter_info_valid = 1;
+		req.hw_stats_filter_info.start_addr =
+			ipa->mem_offset + mem->offset;
+		req.hw_stats_filter_info.size =
+			modem_fnr_count * IPA_FNR_COUNTER_SIZE;
+		req.hw_stats_filter_info.start_index = modem_fnr_start;
+		req.hw_stats_filter_info.end_index =
+			modem_fnr_start + modem_fnr_count - 1;
+	}
+
+	/* Tell IPA v5.5+ modems the size of the SMEM item we allocated */
+	if (ipa->version >= IPA_VERSION_5_5 && ipa->smem_item_size) {
+		req.smem_info_valid = 1;
+		req.smem_info.size = ipa->smem_item_size;
+
+		/* Peripheral statistics occupy the start of the item */
+		if (ipa->smem_item_size >= IPA_SMEM_PER_STATS_SIZE &&
+		    ipa->smem_item_addr <= U32_MAX) {
+			req.per_stats_smem_info_valid = 1;
+			req.per_stats_smem_info.start = ipa->smem_item_addr;
+			req.per_stats_smem_info.size = IPA_SMEM_PER_STATS_SIZE;
 		}
 	}
 

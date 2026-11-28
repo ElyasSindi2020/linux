@@ -1,0 +1,5 @@
+# OnePlus 12R
+name='OnePlus 12R'
+vendor=qcom
+soc=sm8550
+boot=android-gki

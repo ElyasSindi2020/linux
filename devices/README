@@ -1,0 +1,150 @@
+Devices
+=======
+
+This tree builds mainline Linux for phones and tablets that ship with an
+Android bootloader. Every device has its own build: its own kernel image,
+with its own device tree built in, and its own configuration. All devices
+share the source tree and most of the configuration.
+
+
+A device
+--------
+
+devices/<codename>/ describes one device, named by its codename:
+
+  device         what the build tools need, as shell variables:
+                   name    the product name
+                   vendor  the SoC vendor's configuration fragment
+                   soc     the SoC's configuration fragment
+                   boot    the boot chain, see "Booting" below
+  kernel.config  the device's own configuration fragment. It sets
+                 CONFIG_BUILTIN_DTB_NAME to the device tree of the device
+                 and enables the drivers of its own components.
+
+The device tree itself is in arch/arm64/boot/dts. Its /chosen/fdt-handoff
+node tells the kernel which bootloader tree it replaces and what to carry
+over from it (Documentation/devicetree/bindings/arm/fdt-handoff.yaml).
+
+
+Configuration
+-------------
+
+devices/config merges, in order:
+
+  arch/arm64/configs/defconfig            upstream arm64
+  arch/arm64/configs/mobile.config        every phone and tablet
+  arch/arm64/configs/<vendor>.config      for example qcom.config
+  arch/arm64/configs/<soc>.config         for example kaanapali.config
+  devices/<codename>/kernel.config        the device
+
+A later fragment overrides an earlier one. mobile.config turns every
+platform off and the vendor fragment turns its own back on, so a device
+gets everything that defconfig builds for its vendor. Fragments only hold
+what a device needs on top of that: an SoC fragment the SoC drivers that
+must be built in, a device fragment the drivers of the device's own
+components and what its boot userspace needs before the root filesystem.
+
+devices/config fails when Kconfig drops a value that a fragment asks for,
+so a fragment cannot silently stop working after a rebase.
+
+  ARCH=arm64 LLVM=1 devices/config iceland ../build-iceland
+  make ARCH=arm64 LLVM=1 O=../build-iceland Image modules
+
+
+Build output
+------------
+
+Tools that build a device are expected to keep one layout, so that
+packaging does not depend on the device:
+
+  artifacts/Image               the kernel, with the device tree built in
+  artifacts/<codename>.dtb      the device tree, for inspection
+  artifacts/kernel.config       the configuration
+  artifacts/System.map
+  artifacts/Module.symvers
+  artifacts/modules.sha256      the SHA-256 of every module file
+  modules-root/lib/modules/<release>/
+  manifest.json                 device, release, source and SHA-256 of
+                                every artifact
+
+
+Booting
+-------
+
+The bootloader keeps booting its own images. The kernel replaces the
+bootloader's device tree with its built-in one (ARM64_FDT_HANDOFF), and
+devices/boot holds one tool per boot chain that writes the images:
+
+  android-gki   The GKI layout of Android 13 and later: a boot image with
+                only the kernel and an init_boot image with only the
+                ramdisk. It writes either from the device's own stock
+                image, keeping its header and AVB properties. A device
+                with no init_boot partition (launched with Android 12)
+                gets the ramdisk in boot, after the kernel (--ramdisk),
+                and --lz4 writes the kernel as legacy LZ4 for a
+                bootloader that wants it so.
+
+
+  android-legacy  Android header version 1: a gzip kernel followed by the
+                  device's vendor DTBs, plus a ramdisk in the same boot
+                  partition. Keeps the template's header and unsigned AVB.
+                  Usage: TEMPLATE IMAGE RAMDISK OUTPUT [EVIDENCE].
+
+
+  android-v2    Android header version 2, as on Samsung's Galaxy Tab S7 FE:
+                a raw kernel and a ramdisk, with the template's DTB, signer
+                trailer and AVB footer kept. The kept vbmeta no longer
+                matches, so it boots only on an unlocked bootloader.
+                Usage: TEMPLATE IMAGE RAMDISK OUTPUT [EVIDENCE].
+
+
+  mediatek-lk   MediaTek's LK bootloader with Android 13 and later: a
+                version 4 boot image with only the kernel, as legacy LZ4.
+                It writes from the device's own working image, keeping its
+                header and AVB properties, and signs the footer again with
+                the key that signed it. Usage: TEMPLATE IMAGE KEY OUTPUT
+                [EVIDENCE].
+
+
+Checks
+------
+
+  devices/check DEVICE OBJDIR [BASE]
+        checks that DEVICE is registered completely: its device entry,
+        fragments, device tree, binding, handoff description and built-in
+        tree, and that its handoff description cannot match another
+        device's bootloader tree. With BASE, it also checks the code added
+        since BASE for board checks in drivers, textually included code and
+        module parameters.
+
+  devices/handoff/test BUILTIN.dtb STOCK.dtb KERNEL-START KERNEL-END [OUTPUT.dtb]
+        runs the kernel's handoff on the host, with a device's built tree
+        and a tree its bootloader passed, and tells whether the kernel
+        would boot the built-in tree, the bootloader's or stop.
+
+
+Adding a device
+---------------
+
+A device is added in three steps, each closed by checks:
+
+1. Import what this tree is missing for it: its device tree, the drivers
+   of its components that this tree has no driver for, its handoff
+   description and its devices/ entry. Nothing else.
+2. Boot it as is.
+3. Fix only what step 2 shows broken, one fix at a time.
+
+The device's own kernel, whatever its version, is the reference for what
+the device needs and what works on it, never a base: fixes from it are
+not imported because they exist there, and vendor stacks are not imported
+at all. .claude/skills/add-device/SKILL.md describes the procedure and its
+checks in full, and record.md next to it is the record kept for each
+device.
+
+
+Installing a userspace
+---------------------
+
+arch-linux-arm.md describes installing generic AArch64 Arch Linux ARM on
+an existing partition, preserving the device boot chain, and setting up
+persistent USB SSH. Device-specific commands live in Phonewave.

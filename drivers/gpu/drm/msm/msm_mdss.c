@@ -13,6 +13,7 @@
 #include <linux/irqchip/chained_irq.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/pm_domain.h>
 #include <linux/pm_runtime.h>
 #include <linux/reset.h>
 
@@ -44,6 +45,13 @@ struct msm_mdss {
 	struct icc_path *mdp_path[2];
 	u32 num_mdp_paths;
 	struct icc_path *reg_bus_path;
+	/* The core reset, waiting for msm_mdss_takeover(). */
+	struct reset_control *takeover_reset;
+	/*
+	 * The power domains of a node that lists more than one: the driver
+	 * switches them itself, on in the order listed and off in reverse.
+	 */
+	struct dev_pm_domain_list *pd_list;
 };
 
 static int msm_mdss_parse_data_bus_icc_path(struct device *dev,
@@ -228,10 +236,46 @@ static void msm_mdss_6x_setup_ubwc(struct msm_mdss *msm_mdss)
 	 (((minor) & 0xfff) << 16) |	\
 	 ((step) & 0xffff))
 
+static void msm_mdss_setup_ubwc(struct msm_mdss *msm_mdss)
+{
+	u32 hw_rev;
+
+	/*
+	 * Register access requires MDSS_MDP_CLK, which is not enabled by the
+	 * mdss on mdp5 hardware. Skip it for now.
+	 */
+	if (msm_mdss->is_mdp5 || !msm_mdss->mdss_data)
+		return;
+
+	hw_rev = readl_relaxed(msm_mdss->mmio + REG_MDSS_HW_VERSION);
+
+	if (hw_rev >= MDSS_HW_VER(6, 0, 0))
+		msm_mdss_6x_setup_ubwc(msm_mdss);
+	else if (hw_rev >= MDSS_HW_VER(5, 0, 0))
+		msm_mdss_5x_setup_ubwc(msm_mdss);
+	else if (hw_rev >= MDSS_HW_VER(4, 0, 0))
+		msm_mdss_4x_setup_ubwc(msm_mdss);
+	/* else UBWC 1.0 or none, no params to program */
+}
+
+static void msm_mdss_power_domains_off(struct msm_mdss *msm_mdss, int num)
+{
+	while (--num >= 0)
+		pm_runtime_put_sync(msm_mdss->pd_list->pd_devs[num]);
+}
+
 static int msm_mdss_enable(struct msm_mdss *msm_mdss)
 {
 	int ret, i;
-	u32 hw_rev;
+
+	for (i = 0; msm_mdss->pd_list && i < msm_mdss->pd_list->num_pds; i++) {
+		ret = pm_runtime_resume_and_get(msm_mdss->pd_list->pd_devs[i]);
+		if (ret) {
+			dev_err(msm_mdss->dev, "power domain %d failed, ret:%d\n", i, ret);
+			msm_mdss_power_domains_off(msm_mdss, i);
+			return ret;
+		}
+	}
 
 	/*
 	 * Several components have AXI clocks that can only be turned on if
@@ -255,25 +299,12 @@ static int msm_mdss_enable(struct msm_mdss *msm_mdss)
 	ret = clk_bulk_prepare_enable(msm_mdss->num_clocks, msm_mdss->clocks);
 	if (ret) {
 		dev_err(msm_mdss->dev, "clock enable failed, ret:%d\n", ret);
+		if (msm_mdss->pd_list)
+			msm_mdss_power_domains_off(msm_mdss, msm_mdss->pd_list->num_pds);
 		return ret;
 	}
 
-	/*
-	 * Register access requires MDSS_MDP_CLK, which is not enabled by the
-	 * mdss on mdp5 hardware. Skip it for now.
-	 */
-	if (msm_mdss->is_mdp5 || !msm_mdss->mdss_data)
-		return 0;
-
-	hw_rev = readl_relaxed(msm_mdss->mmio + REG_MDSS_HW_VERSION);
-
-	if (hw_rev >= MDSS_HW_VER(6, 0, 0))
-		msm_mdss_6x_setup_ubwc(msm_mdss);
-	else if (hw_rev >= MDSS_HW_VER(5, 0, 0))
-		msm_mdss_5x_setup_ubwc(msm_mdss);
-	else if (hw_rev >= MDSS_HW_VER(4, 0, 0))
-		msm_mdss_4x_setup_ubwc(msm_mdss);
-	/* else UBWC 1.0 or none, no params to program */
+	msm_mdss_setup_ubwc(msm_mdss);
 
 	return ret;
 }
@@ -289,6 +320,9 @@ static int msm_mdss_disable(struct msm_mdss *msm_mdss)
 
 	if (msm_mdss->reg_bus_path)
 		icc_set_bw(msm_mdss->reg_bus_path, 0, 0);
+
+	if (msm_mdss->pd_list)
+		msm_mdss_power_domains_off(msm_mdss, msm_mdss->pd_list->num_pds);
 
 	return 0;
 }
@@ -366,16 +400,35 @@ static struct msm_mdss *msm_mdss_init(struct platform_device *pdev, bool is_mdp5
 {
 	const struct msm_mdss_data *mdss_data;
 	struct msm_mdss *msm_mdss;
+	/*
+	 * Kaanapali's command-mode panels show only the frames the MDSS sends
+	 * them: a reset here stopped the bootloader's scanout, and the panel
+	 * kept its last frame, the boot log, in the rescue too, which never
+	 * starts msm. The reset waits for msm to take the display over.
+	 * SM8750's reset here stopped the bootloader's video stream and its
+	 * PLLs before the DSI hosts could take it over.
+	 */
+	bool late_reset = of_device_is_compatible(pdev->dev.of_node, "qcom,kaanapali-mdss") ||
+			  of_device_is_compatible(pdev->dev.of_node, "qcom,sm8750-mdss");
 	int ret;
 	int irq;
 
-	ret = msm_mdss_reset(&pdev->dev);
-	if (ret)
-		return ERR_PTR(ret);
+	if (!late_reset) {
+		ret = msm_mdss_reset(&pdev->dev);
+		if (ret)
+			return ERR_PTR(ret);
+	}
 
 	msm_mdss = devm_kzalloc(&pdev->dev, sizeof(*msm_mdss), GFP_KERNEL);
 	if (!msm_mdss)
 		return ERR_PTR(-ENOMEM);
+
+	if (late_reset) {
+		msm_mdss->takeover_reset =
+			devm_reset_control_get_optional_exclusive(&pdev->dev, NULL);
+		if (IS_ERR(msm_mdss->takeover_reset))
+			return ERR_CAST(msm_mdss->takeover_reset);
+	}
 
 	msm_mdss->mdss_data = qcom_ubwc_config_get_data();
 	if (IS_ERR(msm_mdss->mdss_data))
@@ -409,6 +462,18 @@ static struct msm_mdss *msm_mdss_init(struct platform_device *pdev, bool is_mdp5
 	msm_mdss->is_mdp5 = is_mdp5;
 
 	msm_mdss->dev = &pdev->dev;
+
+	/* One power domain is the bus's to attach, and runtime PM's to switch. */
+	if (of_count_phandle_with_args(pdev->dev.of_node, "power-domains",
+				       "#power-domain-cells") > 1) {
+		static const struct dev_pm_domain_attach_data pd_data = {
+			.pd_flags = PD_FLAG_NO_DEV_LINK,
+		};
+
+		ret = devm_pm_domain_attach_list(&pdev->dev, &pd_data, &msm_mdss->pd_list);
+		if (ret < 0)
+			return ERR_PTR(ret);
+	}
 
 	irq = platform_get_irq(pdev, 0);
 	if (irq < 0)
@@ -478,6 +543,20 @@ static int mdss_probe(struct platform_device *pdev)
 		return PTR_ERR(mdss);
 
 	platform_set_drvdata(pdev, mdss);
+
+	/*
+	 * On Eliza, state the core reset leaves behind stalls the first DSI
+	 * enable after the splash (command DMA busy, CTL reset incomplete).
+	 * On SM8550 the panel's first answer after the splash arrives garbled.
+	 * One power-off of the MDSS domain clears it: suspend once now, the
+	 * first user powers it back on.
+	 */
+	if (of_device_is_compatible(dev->of_node, "qcom,eliza-mdss") ||
+	    of_device_is_compatible(dev->of_node, "qcom,sm8550-mdss")) {
+		dev_pm_genpd_release_boot_on(dev);
+		pm_runtime_get_sync(dev);
+		pm_runtime_put_sync(dev);
+	}
 
 	/*
 	 * MDP5/DPU based devices don't have a flat hierarchy. There is a top
@@ -569,6 +648,48 @@ static struct platform_driver mdss_platform_driver = {
 		.pm     = &mdss_pm_ops,
 	},
 };
+
+/*
+ * msm takes the display over from the boot framebuffer: the core reset that
+ * waited for it, then the UBWC setup the reset cleared. `dev` is the display
+ * controller, an MDSS child, powered.
+ */
+void msm_mdss_takeover(struct device *dev)
+{
+	struct msm_mdss *msm_mdss;
+
+	if (!dev->parent || dev->parent->driver != &mdss_platform_driver.driver)
+		return;
+	msm_mdss = dev_get_drvdata(dev->parent);
+	if (!msm_mdss->takeover_reset)
+		return;
+
+	reset_control_assert(msm_mdss->takeover_reset);
+	/* As msm_mdss_reset(): held about a frame. */
+	msleep(20);
+	reset_control_deassert(msm_mdss->takeover_reset);
+	/*
+	 * Registers written right after the deassert are lost: the UBWC setup
+	 * below kept its reset values and scanout of compressed buffers broke.
+	 */
+	msleep(20);
+	msm_mdss->takeover_reset = NULL;
+
+	msm_mdss_setup_ubwc(msm_mdss);
+}
+
+/*
+ * True for a display handed over as the bootloader runs it: its node names
+ * the memory the bootloader's picture is scanned out of. `dev` is the display
+ * controller, an MDSS child.
+ */
+bool msm_mdss_boot_display(struct device *dev)
+{
+	if (!dev->parent || dev->parent->driver != &mdss_platform_driver.driver)
+		return false;
+
+	return of_property_present(dev->parent->of_node, "memory-region");
+}
 
 void __init msm_mdss_register(void)
 {
