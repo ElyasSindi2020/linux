@@ -19,6 +19,7 @@
 #include <linux/property.h>
 #include <linux/random.h>
 #include <linux/regmap.h>
+#include <linux/thermal.h>
 #include <linux/workqueue.h>
 
 #define SC8517_MOS		0x02
@@ -55,10 +56,19 @@
 #define SC8517_PACK_MIN_UV	6700000
 #define SC8517_PACK_MAX_UV	9088000
 #define SC8517_INPUT_MAX_UV	9500000
-#define SC8517_POWER_MAX_UW	50000000
-/* Protocol current is in 100 mA units: stay below 50 W at the input ceiling. */
-#define SC8517_CURRENT_MAX	(SC8517_POWER_MAX_UW * 10 / SC8517_INPUT_MAX_UV)
-#define SC8517_CURRENT_TRIP_UA	6000000
+/*
+ * Protocol current is in 100 mA units. Aston's stock limits (oplus-chg-23801):
+ * voocphy_current_default 9.1 A, voocphy_ibat_over_current 9.5 A.
+ */
+#define SC8517_CURRENT_MAX	91
+#define SC8517_CURRENT_UNKNOWN	30	/* adapters without a known rating */
+#define SC8517_CURRENT_NO_BODY	52	/* no board sensor: the old 50 W ceiling */
+#define SC8517_CURRENT_TRIP_UA	9500000
+#define SC8517_CURVE_MAX	80	/* stock svooc_batt_sys_curve: 8000 mA */
+/* Board temperature (PM8550B, next to the USB input) derating, in mC. */
+#define SC8517_BODY_ZONE	"pm8550b-thermal"
+#define SC8517_STEP_SETTLE_MS	2000
+#define SC8517_STEP_SAMPLES	3
 
 enum sc8517_exchange {
 	SC8517_COMMAND,
@@ -66,6 +76,154 @@ enum sc8517_exchange {
 	SC8517_MODEL,
 	SC8517_BATTERY,
 };
+
+/*
+ * Stock SuperVOOC charge strategy (oplus-chg-23801 svooc_charge_strategy):
+ * per state-of-charge and battery-temperature band, each step holds its
+ * current until the cell voltage reaches mv or, when secs is set, for at
+ * most secs; then the next (lower) step follows. Only the bands the kernel
+ * allows fast charging in are listed (12 to 43 degrees C, below 90%).
+ */
+struct sc8517_step {
+	u16 mv;
+	u8 limit;
+	u16 secs;
+};
+
+#define STEP(_mv, _cur, _secs) { .mv = (_mv), .limit = (_cur), .secs = (_secs) }
+
+static const struct sc8517_step soc0_little_cool[] = {
+	STEP(4150, 73, 600), STEP(4150, 70, 600), STEP(4150, 65, 600),
+	STEP(4150, 60, 1200), STEP(4150, 55, 1200), STEP(4480, 50, 600),
+	STEP(4480, 45, 600), STEP(4480, 40, 0), STEP(4534, 35, 0),
+	STEP(4534, 30, 0), STEP(4534, 25, 0), STEP(4534, 20, 0),
+	STEP(4534, 15, 0), STEP(4540, 10, 0),
+};
+
+static const struct sc8517_step soc0_normal_low[] = {
+	STEP(4180, 91, 360), STEP(4180, 85, 360), STEP(4330, 80, 360),
+	STEP(4330, 73, 600), STEP(4330, 70, 600), STEP(4480, 65, 600),
+	STEP(4480, 60, 1200), STEP(4480, 55, 1200), STEP(4534, 50, 600),
+	STEP(4534, 45, 600), STEP(4534, 40, 0), STEP(4534, 35, 0),
+	STEP(4534, 30, 0), STEP(4534, 25, 0), STEP(4534, 20, 0),
+	STEP(4540, 15, 0),
+};
+
+static const struct sc8517_step soc0_normal_high[] = {
+	STEP(4180, 91, 360), STEP(4180, 85, 360), STEP(4330, 80, 360),
+	STEP(4330, 73, 600), STEP(4330, 70, 600), STEP(4480, 65, 600),
+	STEP(4480, 60, 1200), STEP(4480, 55, 1200), STEP(4534, 50, 600),
+	STEP(4534, 45, 600), STEP(4534, 40, 0), STEP(4534, 35, 0),
+	STEP(4534, 30, 0), STEP(4534, 25, 0), STEP(4534, 20, 0),
+	STEP(4540, 16, 0),
+};
+
+static const struct sc8517_step soc50_little_cool[] = {
+	STEP(4480, 50, 0), STEP(4480, 45, 0), STEP(4480, 40, 0),
+	STEP(4534, 35, 0), STEP(4534, 30, 0), STEP(4534, 25, 0),
+	STEP(4534, 20, 0), STEP(4534, 15, 0), STEP(4540, 10, 0),
+};
+
+static const struct sc8517_step soc50_normal_low[] = {
+	STEP(4480, 65, 0), STEP(4480, 60, 0), STEP(4480, 55, 0),
+	STEP(4534, 50, 0), STEP(4534, 45, 0), STEP(4534, 40, 0),
+	STEP(4534, 35, 0), STEP(4534, 30, 0), STEP(4534, 25, 0),
+	STEP(4534, 20, 0), STEP(4540, 15, 0),
+};
+
+static const struct sc8517_step soc50_normal_high[] = {
+	STEP(4480, 65, 0), STEP(4480, 60, 0), STEP(4480, 55, 0),
+	STEP(4534, 50, 0), STEP(4534, 45, 0), STEP(4534, 40, 0),
+	STEP(4534, 35, 0), STEP(4534, 30, 0), STEP(4534, 25, 0),
+	STEP(4534, 20, 0), STEP(4540, 16, 0),
+};
+
+static const struct sc8517_step soc75_little_cool[] = {
+	STEP(4534, 35, 0), STEP(4534, 30, 0), STEP(4534, 25, 0),
+	STEP(4534, 20, 0), STEP(4534, 15, 0), STEP(4540, 10, 0),
+};
+
+static const struct sc8517_step soc75_normal_low[] = {
+	STEP(4534, 50, 0), STEP(4534, 45, 0), STEP(4534, 40, 0),
+	STEP(4534, 35, 0), STEP(4534, 30, 0), STEP(4534, 25, 0),
+	STEP(4534, 20, 0), STEP(4540, 15, 0),
+};
+
+static const struct sc8517_step soc75_normal_high[] = {
+	STEP(4534, 50, 0), STEP(4534, 45, 0), STEP(4534, 40, 0),
+	STEP(4534, 35, 0), STEP(4534, 30, 0), STEP(4534, 25, 0),
+	STEP(4534, 20, 0), STEP(4540, 16, 0),
+};
+
+static const struct sc8517_step soc85_little_cool[] = {
+	STEP(4534, 35, 0), STEP(4534, 30, 0), STEP(4534, 25, 0),
+	STEP(4534, 20, 0), STEP(4534, 15, 0), STEP(4540, 10, 0),
+};
+
+static const struct sc8517_step soc85_normal_low[] = {
+	STEP(4534, 40, 0), STEP(4534, 35, 0), STEP(4534, 30, 0),
+	STEP(4534, 25, 0), STEP(4534, 20, 0), STEP(4540, 15, 0),
+};
+
+static const struct sc8517_step soc85_normal_high[] = {
+	STEP(4534, 40, 0), STEP(4534, 35, 0), STEP(4534, 30, 0),
+	STEP(4534, 25, 0), STEP(4534, 20, 0), STEP(4540, 16, 0),
+};
+
+struct sc8517_strategy {
+	const struct sc8517_step *steps;
+	u8 count;
+};
+
+#define STRATEGY(_t) { .steps = (_t), .count = ARRAY_SIZE(_t) }
+
+/* [soc band][temperature band]: 0-50/50-75/75-85/85-90 %, 12-20/20-35/35-43 C */
+static const struct sc8517_strategy sc8517_strategies[4][3] = {
+	{ STRATEGY(soc0_little_cool), STRATEGY(soc0_normal_low), STRATEGY(soc0_normal_high) },
+	{ STRATEGY(soc50_little_cool), STRATEGY(soc50_normal_low), STRATEGY(soc50_normal_high) },
+	{ STRATEGY(soc75_little_cool), STRATEGY(soc75_normal_low), STRATEGY(soc75_normal_high) },
+	{ STRATEGY(soc85_little_cool), STRATEGY(soc85_normal_low), STRATEGY(soc85_normal_high) },
+};
+
+/* Adapter ratings from the Oplus adapter IDs (ADAPTER_ID_<W>W_0X<id>). */
+static unsigned int sc8517_adapter_watts(u8 model)
+{
+	switch (model) {
+	case 0x13: case 0x34: case 0x45:
+		return 20;
+	case 0x19: case 0x29: case 0x41: case 0x42: case 0x43: case 0x44: case 0x46:
+		return 30;
+	case 0x49: case 0x4a: case 0x61:
+		return 33;
+	case 0x11: case 0x12: case 0x21: case 0x31: case 0x33: case 0x62:
+		return 50;
+	case 0x14: case 0x35: case 0x63: case 0x66: case 0x6e:
+		return 65;
+	case 0x36: case 0x64:
+		return 66;
+	case 0x6c: case 0x6d:
+		return 67;
+	case 0x4b: case 0x4c: case 0x4d: case 0x4e: case 0x65:
+		return 80;
+	case 0x69: case 0x6a:
+		return 100;
+	case 0x32: case 0x6b:
+		return 120;
+	default:
+		return 0;
+	}
+}
+
+/* Highest current the adapter can supply at the input ceiling, 100 mA units. */
+static u8 sc8517_adapter_current(u8 model)
+{
+	unsigned int watts = sc8517_adapter_watts(model);
+
+	if (!watts)
+		return SC8517_CURRENT_UNKNOWN;
+	return min_t(unsigned int, SC8517_CURRENT_MAX,
+		     watts * 10000000U / SC8517_INPUT_MAX_UV);
+}
 
 struct sc8517 {
 	struct device *dev;
@@ -88,9 +246,15 @@ struct sc8517 {
 	u8 challenge_reply;
 	u8 remaining;
 	u8 adapter_model;
+	u8 adapter_current;
 	u8 requested_current;
 	u8 current_limit;
 	u8 attempts;
+	const struct sc8517_strategy *strategy;
+	u8 step;
+	u8 step_samples;
+	unsigned long step_since;
+	struct thermal_zone_device *body;
 	int voltage_uv;
 	bool running;
 	bool enabled;
@@ -203,8 +367,13 @@ static int sc8517_start(struct sc8517 *sc)
 	sc->exchange = SC8517_COMMAND;
 	sc->remaining = 0;
 	sc->adapter_model = 0;
+	sc->adapter_current = SC8517_CURRENT_UNKNOWN;
 	sc->requested_current = 0;
 	sc->current_change = false;
+	sc->strategy = NULL;
+	sc->step = 0;
+	sc->step_samples = 0;
+	sc->step_since = jiffies;
 	sc->last_rx = jiffies;
 	pm_stay_awake(sc->dev);
 
@@ -316,13 +485,16 @@ static int sc8517_reply(struct sc8517 *sc, u8 rx)
 		reply = 0x10;
 		if (!--sc->remaining) {
 			sc->adapter_model &= 0x7f;
-			/* Higher current is qualified only for Aston's tested adapter. */
-			if (sc->adapter_model != 0x4b) {
-				sc->current_limit = min_t(u8, sc->current_limit, 30);
+			/* Never ask an adapter for more than its rating allows. */
+			sc->adapter_current = sc8517_adapter_current(sc->adapter_model);
+			if (sc->current_limit > sc->adapter_current) {
+				sc->current_limit = sc->adapter_current;
 				sc->current_change = true;
 			}
 			sc->exchange = SC8517_COMMAND;
-			dev_info(sc->dev, "SuperVOOC adapter 0x%02x\n", sc->adapter_model);
+			dev_info(sc->dev, "SuperVOOC adapter 0x%02x (%u W), up to %u mA\n",
+				 sc->adapter_model, sc8517_adapter_watts(sc->adapter_model),
+				 sc->adapter_current * 100);
 		}
 	} else if (sc->exchange == SC8517_BATTERY) {
 		/* Three current/voltage pairs, in the vendor transmission order. */
@@ -330,7 +502,7 @@ static int sc8517_reply(struct sc8517 *sc, u8 rx)
 			return -EPROTO;
 		switch (sc->remaining) {
 		case 1:
-			reply = sc->current_limit;
+			reply = min_t(u8, sc->current_limit, SC8517_CURVE_MAX);
 			break;
 		case 3:
 			reply = min_t(u8, sc->current_limit, 20);
@@ -487,17 +659,76 @@ static bool sc8517_battery_safe(int voltage, int current_ua, int temp, int soc,
 		current_ua > -SC8517_CURRENT_TRIP_UA && current_ua < SC8517_CURRENT_TRIP_UA;
 }
 
-static u8 sc8517_current_limit(int voltage, int temp, int soc, u8 previous)
+static const struct sc8517_strategy *sc8517_strategy_for(int temp, int soc)
 {
-	u8 limit = SC8517_CURRENT_MAX;
+	int soc_band = soc < 50 ? 0 : soc < 75 ? 1 : soc < 85 ? 2 : 3;
+	int temp_band = temp < 200 ? 0 : temp < 350 ? 1 : 2;
 
-	/* Conservative subset of the vendor 2S curve, in 100 mA units. */
-	if (temp >= 350)
-		limit = 30;
-	if (temp < 200 || temp >= 400 || soc >= 75 || voltage >= 8648000)
-		limit = 20;
-	if (soc >= 85 || voltage >= 9000000)
-		limit = 12;
+	return &sc8517_strategies[soc_band][temp_band];
+}
+
+/* Caller holds lock. Walk the stock step table; steps only go down. */
+static u8 sc8517_strategy_current(struct sc8517 *sc, int voltage, int temp, int soc)
+{
+	const struct sc8517_strategy *strategy = sc8517_strategy_for(temp, soc);
+	const struct sc8517_step *step;
+	int cell_mv = voltage / 2000;
+
+	if (strategy != sc->strategy) {
+		/* A new band starts at its first step; the taper keeps it from rising. */
+		sc->strategy = strategy;
+		sc->step = 0;
+		sc->step_samples = 0;
+		sc->step_since = jiffies;
+	}
+	step = &strategy->steps[sc->step];
+	if (sc->enabled && sc->step + 1 < strategy->count &&
+	    time_after(jiffies, sc->step_since + msecs_to_jiffies(SC8517_STEP_SETTLE_MS))) {
+		bool timed_out = step->secs &&
+			time_after(jiffies, sc->step_since + step->secs * HZ);
+
+		if (cell_mv >= step->mv)
+			sc->step_samples++;
+		else
+			sc->step_samples = 0;
+		if (timed_out || sc->step_samples >= SC8517_STEP_SAMPLES) {
+			sc->step++;
+			sc->step_samples = 0;
+			sc->step_since = jiffies;
+			step = &strategy->steps[sc->step];
+		}
+	}
+	return step->limit;
+}
+
+/* Board temperature derating, like stock's thermal cool-down levels. */
+static u8 sc8517_body_current(struct sc8517 *sc)
+{
+	int temp;
+
+	if (IS_ERR_OR_NULL(sc->body)) {
+		sc->body = thermal_zone_get_zone_by_name(SC8517_BODY_ZONE);
+		if (IS_ERR(sc->body))
+			return SC8517_CURRENT_NO_BODY;
+	}
+	if (thermal_zone_get_temp(sc->body, &temp))
+		return 20;
+	if (temp >= 55000)
+		return 20;
+	if (temp >= 50000)
+		return 40;
+	if (temp >= 45000)
+		return 60;
+	return SC8517_CURRENT_MAX;
+}
+
+/* Caller holds lock. */
+static u8 sc8517_current_limit(struct sc8517 *sc, int voltage, int temp, int soc,
+			       u8 body, u8 previous)
+{
+	u8 limit = sc8517_strategy_current(sc, voltage, temp, soc);
+
+	limit = min3(limit, body, sc->adapter_current);
 	/* Keep the taper when the lower current removes the battery's IR rise. */
 	if (previous)
 		limit = min_t(u8, limit, previous);
@@ -517,7 +748,7 @@ static void sc8517_monitor(struct work_struct *work)
 	int voltage = 0, current_ua = 0, temp = 0, soc = 100, health = 0, input_uv = 0;
 	unsigned long sampled = jiffies;
 	bool safe, start = false;
-	u8 limit;
+	u8 limit, body;
 	int ret;
 
 	/* These can wait for GLINK; never hold the PHY response lock here. */
@@ -530,8 +761,12 @@ static void sc8517_monitor(struct work_struct *work)
 	ret |= sc8517_read_supply(sc->gauge, POWER_SUPPLY_PROP_CAPACITY, &soc);
 	ret |= sc8517_read_supply(sc->gauge, POWER_SUPPLY_PROP_HEALTH, &health);
 	safe = !ret && sc8517_battery_safe(voltage, current_ua, temp, soc, health, input_uv);
+	/* Thermal zone reads may sleep; take them outside the PHY lock too. */
+	body = sc8517_body_current(sc);
 	mutex_lock(&sc->lock);
-	limit = sc8517_current_limit(voltage, temp, soc, sc->running ? sc->current_limit : 0);
+	/* Taper only while charging: the limit before the model is provisional. */
+	limit = sc8517_current_limit(sc, voltage, temp, soc, body,
+				     sc->enabled ? sc->current_limit : 0);
 	sc->voltage_uv = voltage;
 	if (safe)
 		sc->last_sample = sampled;
@@ -690,6 +925,7 @@ static int sc8517_probe(struct i2c_client *client)
 	if (!sc)
 		return -ENOMEM;
 	sc->dev = dev;
+	sc->adapter_current = SC8517_CURRENT_UNKNOWN;
 	mutex_init(&sc->lock);
 	INIT_DELAYED_WORK(&sc->work, sc8517_monitor);
 	i2c_set_clientdata(client, sc);
