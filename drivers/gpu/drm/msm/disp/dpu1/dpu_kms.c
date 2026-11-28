@@ -10,6 +10,7 @@
 #define pr_fmt(fmt)	"[drm:%s:%d] " fmt, __func__, __LINE__
 
 #include <linux/debugfs.h>
+#include <linux/delay.h>
 #include <linux/dma-buf.h>
 #include <linux/of_irq.h>
 #include <linux/pm_opp.h>
@@ -1066,6 +1067,74 @@ static void dpu_kms_mdp_snapshot(struct msm_disp_state *disp_state, struct msm_k
 	pm_runtime_put_sync(&dpu_kms->pdev->dev);
 }
 
+/*
+ * Whether the bootloader's display runs, for dpu_kms_hw_init() to go on from
+ * instead of a reset: a control path at work, and a DSI interface with its
+ * timing engine on. The pipeline reads the bootloader's picture until our
+ * first frame: it gets the most bus bandwidth a display may ask for until
+ * that frame brings its own figure.
+ */
+static bool dpu_kms_take_over(struct msm_kms *kms)
+{
+	struct dpu_kms *dpu_kms = to_dpu_kms(kms);
+	struct device *dev = &dpu_kms->pdev->dev;
+	const struct dpu_mdss_cfg *cat = of_device_get_match_data(dev);
+	bool ctl = false, intf = false;
+	int i;
+
+	/* The registers are read before runtime PM can power this device. */
+	if (pm_runtime_resume_and_get(dev->parent))
+		return false;
+
+	for (i = 0; i < cat->ctl_count; i++)
+		ctl |= dpu_hw_ctl_boot_active(&cat->ctl[i], dpu_kms->mmio);
+	for (i = 0; i < cat->intf_count; i++)
+		intf |= cat->intf[i].type == INTF_DSI &&
+			dpu_hw_intf_boot_running(&cat->intf[i], dpu_kms->mmio);
+
+	pm_runtime_put(dev->parent);
+
+	if (!ctl || !intf)
+		return false;
+
+	for (i = 0; i < dpu_kms->num_paths; i++)
+		icc_set_bw(dpu_kms->path[i], cat->perf->max_bw_high, cat->perf->max_bw_high);
+
+	return true;
+}
+
+/*
+ * The links restart instead of taking the bootloader's stream over: the
+ * stream ends here, at its source, before they let go of their clocks. A
+ * timing engine still feeding a link that changes clock under it kept the
+ * link busy and its commands waiting.
+ */
+static void dpu_kms_end_boot_stream(struct msm_kms *kms)
+{
+	struct dpu_kms *dpu_kms = to_dpu_kms(kms);
+	bool stopped = false;
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(dpu_kms->rm.hw_intf); i++) {
+		struct dpu_hw_intf *intf = dpu_kms->rm.hw_intf[i];
+		struct dpu_hw_intf_status status = { 0 };
+
+		if (!intf || intf->cap->type != INTF_DSI || !intf->ops.get_status)
+			continue;
+		intf->ops.get_status(intf, &status);
+		if (!status.is_en)
+			continue;
+		intf->ops.enable_timing(intf, 0);
+		drm_info(dpu_kms->dev, "intf_%d: bootloader's stream stopped at frame %u\n",
+			 intf->idx - INTF_0, status.frame_count);
+		stopped = true;
+	}
+
+	/* Longer than a frame of any mode. */
+	if (stopped)
+		msleep(50);
+}
+
 static const struct msm_kms_funcs kms_funcs = {
 	.hw_init         = dpu_kms_hw_init,
 	.irq_preinstall  = dpu_core_irq_preinstall,
@@ -1082,6 +1151,8 @@ static const struct msm_kms_funcs kms_funcs = {
 	.disable_vblank  = dpu_kms_disable_vblank,
 	.destroy         = dpu_kms_destroy,
 	.snapshot        = dpu_kms_mdp_snapshot,
+	.take_over       = dpu_kms_take_over,
+	.end_boot_stream = dpu_kms_end_boot_stream,
 #ifdef CONFIG_DEBUG_FS
 	.debugfs_init    = dpu_kms_debugfs_init,
 #endif
@@ -1391,6 +1462,15 @@ static int dpu_dev_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	dpu_kms->pdev = pdev;
+
+	/*
+	 * Multi-rect pairs a stage's two plane pipes into one SSPP. A
+	 * panel whose high refresh rate needs the full quad-pipe
+	 * topology runs stock without the pairing, and the device tree
+	 * opts the display out of it.
+	 */
+	dpu_kms->use_multirect = !of_property_read_bool(dev->of_node,
+							"qcom,dpu-disable-multirect");
 
 	ret = devm_pm_opp_set_clkname(dev, "core");
 	if (ret)

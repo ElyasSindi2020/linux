@@ -86,6 +86,23 @@ config DRM_PANEL_BOE_TD4320
 	  Say Y here if you want to enable support for BOE TD4320 1080x2340
 	  video mode panel found in Xiaomi Redmi Note 7 smartphones.
 
+config DRM_PANEL_BOE_TS124QDM
+	tristate "BOE TS124QDM DSI panel"
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	select DRM_DISPLAY_DSC_HELPER
+	select DRM_DISPLAY_HELPER
+	help
+	  Say Y here if you want to enable support for the BOE TS124QDM
+	  1600x2560 DSC video mode LCD on a FocalTech FT8203 controller,
+	  found in the Samsung Galaxy Tab S7 FE. The driver sends the
+	  panel's init sequence, drives its reset line and switches its
+	  5 V backlight boost; brightness is set over DCS.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called panel-boe-ts124qdm.
+
 config DRM_PANEL_BOE_TH101MB31UIG002_28A
 	tristate "Boe TH101MB31UIG002-28A panel"
 	depends on OF
@@ -677,6 +694,33 @@ config DRM_PANEL_NOVATEK_NT36536
 	  display panels, such as the one found in the LENOVO Legion Y700
 	  Gen4.
 
+config DRM_PANEL_ONEPLUS_ICELAND_NT36536
+	tristate "OnePlus Pad 3 and Pad 4 NT36536 panel driver"
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	select DRM_DISPLAY_HELPER
+	select DRM_KMS_HELPER
+	help
+	  Say Y here if you want to enable support for the panels built
+	  around the Novatek NT36536 display controller in OnePlus Pad 3 and
+	  OnePlus Pad 4 tablets.
+
+config DRM_PANEL_NOVATEK_NT36532
+	tristate "Novatek NT36532 DSI panel"
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	select DRM_DISPLAY_DSC_HELPER
+	select DRM_DISPLAY_HELPER
+	help
+	  Say Y here if you want to enable support for panels based on the
+	  Novatek NT36532 display driver IC, fed by two DSI links in video
+	  mode, such as the 2944x1840 panel of the Lenovo Idea Tab Pro.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called panel-novatek-nt36532.
+
 config DRM_PANEL_NOVATEK_NT36672A
 	tristate "Novatek NT36672A DSI panel"
 	depends on GPIOLIB
@@ -707,6 +751,18 @@ config DRM_PANEL_NOVATEK_NT37700F
 	help
 	  Say Y here if you want to enable support for Novatek NT37700F DSI
 	  panel module. The panel has a resolution of 1080x2160.
+
+config DRM_PANEL_NOVATEK_NT37706
+	tristate "Novatek NT37706 DSI panel"
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	select DRM_DISPLAY_DSC_HELPER
+	select DRM_DISPLAY_HELPER
+	help
+	  Say Y here to enable support for the CSOT 1220x2712 AMOLED panel
+	  with a Novatek NT37706 controller, as used in the Motorola Edge 70.
+	  The panel runs in video mode with DSC at 10 bits per component.
 
 config DRM_PANEL_NOVATEK_NT37801
 	tristate "Novatek NT37801/NT37810 AMOLED DSI panel"
@@ -741,6 +797,20 @@ config DRM_PANEL_OLIMEX_LCD_OLINUXINO
 
 	  Say Y here if you want to enable support for Olimex Ltd.
 	  LCD-OLinuXino panel.
+
+config DRM_PANEL_ONEPLUS_ASTON_AA551
+	tristate "OnePlus 12R and Ace 3 BOE AA551 panel"
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	select DRM_DISPLAY_DSC_HELPER
+	select DRM_DISPLAY_HELPER
+	help
+	  Say Y here if you want to enable support for the BOE AA551
+	  1264x2780 AMOLED panel of the OnePlus 12R and OnePlus Ace 3
+	  (aston), which runs in command mode with DSC. The driver also
+	  keeps the phone's Pixelworks Iris7P display processor, through
+	  which the panel is connected, in its analog bypass.
 
 config DRM_PANEL_ORISETECH_OTA5601A
         tristate "Orise Technology ota5601a RGB/SPI panel"
@@ -825,6 +895,18 @@ config DRM_PANEL_RAYDIUM_RM692E5
 	help
 	  Say Y here if you want to enable support for Raydium RM692E5-based
 	  display panels, such as the one found in the Fairphone 5 smartphone.
+
+config DRM_PANEL_RAYDIUM_RM692H5
+	tristate "Raydium RM692H5-based DSI panel"
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	select DRM_DISPLAY_DSC_HELPER
+	select DRM_DISPLAY_HELPER
+	help
+	  Say Y here if you want to enable support for Raydium RM692H5-based
+	  display panels, such as the 6.8" 1216x2688 DSC panel found in the
+	  Nubia RedMagic 11 Pro smartphone.
 
 config DRM_PANEL_RAYDIUM_RM69380
 	tristate "Raydium RM69380-based DSI panel"
@@ -996,6 +1078,20 @@ config DRM_PANEL_SAMSUNG_S6D7AA0
 	depends on BACKLIGHT_CLASS_DEVICE
 	select DRM_MIPI_DSI
 	select VIDEOMODE_HELPERS
+
+config DRM_PANEL_SAMSUNG_S6E3FC3
+	tristate "Samsung S6E3FC3 DSI panel controller"
+	depends on GPIOLIB
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	help
+	  Say Y or M here if you want to enable support for the
+	  Samsung S6E3FC3 DDIC and the 1080x2400 AMOLED panel it drives
+	  in DSI command mode, as found in the Google Pixel 6. The panel
+	  is taken over in the state the bootloader leaves it in.
+
+	  If M is selected the module will be called panel-samsung-s6e3fc3.
 
 config DRM_PANEL_SAMSUNG_S6E3FC2X01
 	tristate "Samsung S6E3FC2X01 DSI panel controller"
@@ -1407,6 +1503,17 @@ config DRM_PANEL_WIDECHIPS_WS2401
 	  Say Y here if you want to enable support for the Widechips WS2401 DPI
 	  480x800 display controller used in panels such as Samsung LMS380KF01.
 	  This display is used in the Samsung Galaxy Ace 2 GT-I8160 (Codina).
+
+config DRM_PANEL_XIAOMI_PUDDING_P3
+	tristate "Xiaomi 17 P3 42 02 0a AMOLED DSI panel"
+	depends on OF
+	depends on DRM_MIPI_DSI
+	depends on BACKLIGHT_CLASS_DEVICE
+	select DRM_DISPLAY_DSC_HELPER
+	select DRM_DISPLAY_HELPER
+	help
+	  Say Y here if you want to enable support for the 1220x2656 DSC
+	  AMOLED panel of the Xiaomi 17, which Xiaomi names P3 42 02 0a.
 
 config DRM_PANEL_XINPENG_XPP055C272
 	tristate "Xinpeng XPP055C272 panel driver"

@@ -668,6 +668,18 @@ config REGULATOR_MAX77675
 	  It supports four programmable buck-boost outputs.
 	  Say Y here to enable the regulator driver
 
+config REGULATOR_MAX77816
+	tristate "Maxim MAX77816 buck-boost (fixed 5.0 V)"
+	depends on I2C && OF
+	help
+	  Support for the Maxim MAX77816 buck-boost as a switched 5.0 V supply,
+	  the backlight boost of the Samsung Galaxy Tab S7 FE panel. Enabling
+	  the regulator raises the enable GPIO and programs the 5.0 V output;
+	  disabling it lowers the GPIO. No other register is written.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called max77816-regulator.
+
 config REGULATOR_MAX77857
 	tristate "ADI MAX77857/MAX77831 regulator support"
 	depends on I2C
@@ -984,6 +996,14 @@ config REGULATOR_MT6363
 	  This driver supports the control of different power rails of device
 	  through regulator interface.
 
+config REGULATOR_MT6368
+	tristate "MT6368 SPMI PMIC regulator driver"
+	depends on MFD_MTK_SPMI_PMIC
+	help
+	  Say Y here to enable support for the LDO regulators of the
+	  MediaTek MT6368 SPMI PMIC, which feeds the connectivity, audio
+	  and card rails of MT6897 boards.
+
 config REGULATOR_MT6370
 	tristate "MT6370 SubPMIC Regulator"
 	depends on MFD_MT6370
@@ -1019,6 +1039,18 @@ config REGULATOR_MTK_DVFSRC
 	  This driver supports to control regulators via the DVFSRC
 	  of Mediatek. It allows for voting on regulator state
 	  between multiple users.
+
+config REGULATOR_ONEPLUS_GLINK_HBOOST
+	tristate "OnePlus PMIC GLINK stylus charger boost"
+	depends on QCOM_PMIC_GLINK
+	select AUXILIARY_BUS
+	help
+	  The boost converter that OnePlus' charger firmware on the ADSP drives
+	  for the stylus charger coil of the OnePlus Pad 3, set through PMIC
+	  GLINK.
+
+	  To compile this driver as a module, choose M here: the module will
+	  be called oneplus-glink-hboost.
 
 config REGULATOR_PALMAS
 	tristate "TI Palmas PMIC Regulators"
@@ -1857,6 +1889,15 @@ config REGULATOR_VQMMC_IPQ4019
 	help
 	  This driver provides support for the VQMMC LDO I/0
 	  voltage regulator of the IPQ4019 SD/EMMC controller.
+
+config REGULATOR_WL2866D
+	tristate "Will Semiconductor WL2866D camera LDOs"
+	depends on I2C && OF
+	select REGMAP_I2C
+	help
+	  This driver supports the four LDOs of the Will Semiconductor
+	  WL2866D, which power camera modules on phones such as the
+	  Motorola Edge 70.
 
 config REGULATOR_WM831X
 	tristate "Wolfson Microelectronics WM831x PMIC regulators"

@@ -673,6 +673,10 @@ static const struct of_device_id ipa_match[] = {
 		.data		= &ipa_data_v5_0,
 	},
 	{
+		.compatible	= "qcom,kaanapali-ipa",
+		.data		= &ipa_data_v5_5_kaanapali,
+	},
+	{
 		.compatible	= "qcom,milos-ipa",
 		.data		= &ipa_data_v5_2,
 	},
@@ -849,6 +853,9 @@ static int ipa_probe(struct platform_device *pdev)
 	ipa->power = power;
 	ipa->version = data->version;
 	ipa->modem_route_count = data->modem_route_count;
+	ipa->modem_fnr_start = data->modem_fnr_start;
+	ipa->modem_fnr_count = data->modem_fnr_count;
+	ipa->modem_halt_channels = data->modem_halt_channels;
 	init_completion(&ipa->completion);
 
 	ret = ipa_reg_init(ipa, pdev);

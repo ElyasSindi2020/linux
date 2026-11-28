@@ -58,7 +58,8 @@ struct q6apm {
 	wait_queue_head_t wait;
 	struct gpr_ibasic_rsp_result_t result;
 
-	struct mutex cmd_lock;
+	/* Serialize graph creation until the DSP has completed GRAPH_OPEN. */
+	struct mutex graph_lock;
 	struct mutex lock;
 	uint32_t state;
 
@@ -68,6 +69,8 @@ struct q6apm {
 	struct idr sub_graphs_idr;
 	struct idr containers_idr;
 	struct idr modules_idr;
+	const void *hostless_owner; /* Protected by graph_lock. */
+	bool topology_uncertain; /* Sticky until APM reinitialization after a DSP failure. */
 };
 
 struct audio_buffer {
@@ -147,7 +150,7 @@ int q6apm_alloc_fragments(struct q6apm_graph *graph,
 int q6apm_free_fragments(struct q6apm_graph *graph, unsigned int dir);
 int q6apm_unmap_memory_fixed_region(struct device *dev, unsigned int graph_id);
 /* Helpers */
-int q6apm_send_cmd_sync(struct q6apm *apm, const struct gpr_pkt *pkt,
+int q6apm_send_cmd_sync(struct q6apm *apm, struct gpr_pkt *pkt,
 			uint32_t rsp_opcode);
 
 /* Callback for graph specific */

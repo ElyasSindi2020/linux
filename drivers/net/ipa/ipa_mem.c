@@ -24,6 +24,9 @@
 /* "Canary" value placed between memory regions to detect overflow */
 #define IPA_MEM_CANARY_VAL		cpu_to_le32(0xdeadbeef)
 
+/* Marker the microcontroller expects at the start of its descriptor RAM */
+#define IPA_MEM_UC_DESC_MARKER		0xabcdef01
+
 /* SMEM host id representing the modem. */
 #define QCOM_SMEM_HOST_MODEM	1
 
@@ -385,6 +388,17 @@ int ipa_mem_config(struct ipa *ipa)
 		goto err_dma_free;
 	}
 
+	/* Starting with IPA v5.5, the first word of the microcontroller
+	 * descriptor RAM must hold a marker before the microcontroller
+	 * firmware is started.
+	 */
+	if (mem && ipa->version >= IPA_VERSION_5_5) {
+		u32 *uc_desc = ipa->mem_virt + ipa->mem_offset + mem->offset;
+
+		*uc_desc = cpu_to_le32(IPA_MEM_UC_DESC_MARKER);
+		wmb();
+	}
+
 	return 0;
 
 err_dma_free:
@@ -575,8 +589,11 @@ static int ipa_smem_init(struct ipa *ipa, size_t size)
 		return -EINVAL;
 	}
 
+	ipa->smem_item_size = size;
+
 	/* Align the address down and the size up to a page boundary */
 	addr = qcom_smem_virt_to_phys(virt);
+	ipa->smem_item_addr = addr;
 	phys = addr & PAGE_MASK;
 	size = PAGE_ALIGN(size + addr - phys);
 	iova = phys;	/* We just want a direct mapping */
@@ -610,6 +627,8 @@ static void ipa_smem_exit(struct ipa *ipa)
 		dev_err(dev, "couldn't get IPA IOMMU domain for SMEM\n");
 	}
 
+	ipa->smem_item_addr = 0;
+	ipa->smem_item_size = 0;
 	ipa->smem_size = 0;
 	ipa->smem_iova = 0;
 }

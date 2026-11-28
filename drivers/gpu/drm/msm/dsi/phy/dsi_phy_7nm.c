@@ -99,6 +99,15 @@ struct dsi_pll_7nm {
 
 	struct pll_7nm_cached_state cached_state;
 
+	/*
+	 * Until the DSI host enables the PHY, the PLL stays as the bootloader
+	 * left it, with its splash on the panel. The clock framework prepares
+	 * and unprepares the PLL before that, when the display clocks
+	 * (CLK_OPS_PARENT_ENABLE) are reparented onto it or found unused: run
+	 * unconfigured, it turned the panel white until the host took over.
+	 */
+	bool handover;
+
 	struct dsi_pll_7nm *slave;
 };
 
@@ -496,6 +505,9 @@ static int dsi_pll_7nm_vco_prepare(struct clk_hw *hw)
 	struct dsi_pll_7nm *pll_7nm = to_pll_7nm(hw);
 	int rc;
 
+	if (pll_7nm->handover)
+		return 0;
+
 	dsi_pll_enable_pll_bias(pll_7nm);
 	if (pll_7nm->slave)
 		dsi_pll_enable_pll_bias(pll_7nm->slave);
@@ -545,10 +557,8 @@ static void dsi_pll_disable_sub(struct dsi_pll_7nm *pll)
 	dsi_pll_disable_pll_bias(pll);
 }
 
-static void dsi_pll_7nm_vco_unprepare(struct clk_hw *hw)
+static void dsi_pll_7nm_stop(struct dsi_pll_7nm *pll_7nm)
 {
-	struct dsi_pll_7nm *pll_7nm = to_pll_7nm(hw);
-
 	/*
 	 * To avoid any stray glitches while abruptly powering down the PLL
 	 * make sure to gate the clock using the clock enable bit before
@@ -564,6 +574,15 @@ static void dsi_pll_7nm_vco_unprepare(struct clk_hw *hw)
 	/* flush, ensure all register writes are done */
 	wmb();
 	pll_7nm->phy->pll_on = false;
+}
+
+static void dsi_pll_7nm_vco_unprepare(struct clk_hw *hw)
+{
+	struct dsi_pll_7nm *pll_7nm = to_pll_7nm(hw);
+
+	if (pll_7nm->handover)
+		return;
+	dsi_pll_7nm_stop(pll_7nm);
 }
 
 static unsigned long dsi_pll_7nm_vco_recalc_rate(struct clk_hw *hw,
@@ -877,6 +896,7 @@ static int dsi_pll_7nm_init(struct msm_dsi_phy *phy)
 
 	pll_7nm->phy = phy;
 	phy->pll_data = pll_7nm;
+	pll_7nm->handover = true;
 
 	ret = pll_7nm_register(pll_7nm, phy->provided_clocks->hws);
 	if (ret) {
@@ -957,6 +977,43 @@ static void dsi_phy_hw_v4_0_lane_settings(struct msm_dsi_phy *phy)
 	}
 }
 
+static void dsi_pll_7nm_take_bias(struct dsi_pll_7nm *pll, int cnt)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&pll->pll_enable_lock, flags);
+	pll->pll_enable_cnt += cnt;
+	spin_unlock_irqrestore(&pll->pll_enable_lock, flags);
+}
+
+/*
+ * A PHY left running by the bootloader becomes an enabled one without a
+ * register written: the users of the PLL bias are counted as an enable and
+ * the prepare of a running PLL would have counted them, so that the next
+ * unprepare and disable switch it off as after any enable.
+ */
+static void dsi_7nm_phy_take_over(struct msm_dsi_phy *phy)
+{
+	struct dsi_pll_7nm *pll = phy->pll_data;
+
+	pll->handover = false;
+
+	/* The PHY itself. */
+	dsi_pll_7nm_take_bias(pll, 1);
+	if (phy->usecase == MSM_DSI_PHY_SLAVE)
+		return;
+
+	/* Its PLL, running, for itself and for the PHY it clocks. */
+	dsi_pll_7nm_take_bias(pll, 1);
+	if (phy->usecase == MSM_DSI_PHY_MASTER) {
+		pll->slave = pll_7nm_list[(phy->id + 1) % DSI_MAX];
+		dsi_pll_7nm_take_bias(pll->slave, 1);
+	}
+	phy->pll_on = true;
+	/* Nothing was reset: the PLL holds its state, there is none to restore. */
+	phy->state_saved = false;
+}
+
 static int dsi_7nm_phy_enable(struct msm_dsi_phy *phy,
 			      struct msm_dsi_phy_clk_request *clk_req)
 {
@@ -985,6 +1042,30 @@ static int dsi_7nm_phy_enable(struct msm_dsi_phy *phy,
 		DRM_DEV_ERROR(&phy->pdev->dev,
 			      "%s: PHY timing calculation failed\n", __func__);
 		return -EINVAL;
+	}
+
+	/*
+	 * The host takes over the video stream the bootloader started: the PHY
+	 * and its PLL carry it and stay as they run.
+	 */
+	if (pll->handover && clk_req->boot_stream) {
+		dsi_7nm_phy_take_over(phy);
+		return 0;
+	}
+
+	/*
+	 * The splash ends here: the PHY is configured with the PLL off. The
+	 * bootloader's PLL was never counted as prepared: it is counted for
+	 * itself and the PHY it clocks, so that stopping it shuts it down.
+	 */
+	if (pll->handover) {
+		pll->handover = false;
+		if (dsi_phy_hw_v4_0_is_pll_on(phy)) {
+			dsi_pll_7nm_take_bias(pll, 1);
+			if (pll->slave)
+				dsi_pll_7nm_take_bias(pll->slave, 1);
+			dsi_pll_7nm_stop(pll);
+		}
 	}
 
 	if (dsi_phy_hw_v4_0_is_pll_on(phy))

@@ -185,6 +185,17 @@ struct msm_dsi_host {
 
 	bool registered;
 	bool power_on;
+	/*
+	 * Until the first power-on the panel may still show the bootloader's
+	 * splash: a PHY or controller reset under it turned it white.
+	 */
+	bool splash;
+	/*
+	 * The controller was still sending the bootloader's video stream at
+	 * bind: the host holds its power and the link clocks for it, from
+	 * before the boot framebuffer lets go of them to the first power-on.
+	 */
+	bool boot_stream;
 	bool enabled;
 	int irq;
 };
@@ -585,10 +596,17 @@ void dsi_link_clk_disable_v2(struct msm_dsi_host *msm_host)
  * @mode: The selected mode for the DSI output
  * @dsc: DRM DSC configuration for this DSI output
  * @is_bonded_dsi: True if two DSI controllers are bonded
+ * @link_bpp: Bits of compressed data sent per pclk
  *
  * Adjust the pclk rate by calculating a new hdisplay proportional to
  * the compression ratio such that:
- *     new_hdisplay = old_hdisplay * compressed_bpp / uncompressed_bpp
+ *     new_hdisplay = old_hdisplay * compressed_bpp / link_bpp
+ *
+ * In VIDEO mode the DSI consumes as much compressed data per pclk as the
+ * uncompressed pixel depth (bits_per_component * 3). In CMD mode the
+ * compressed stream is packed into the pixels of the DSI format (24 bits
+ * for RGB888), as dsi_timing_setup() does; with a 10 bpc panel the
+ * uncompressed depth of 30 would leave the link too slow for the frame.
  *
  * Porches do not need to be adjusted:
  * - For VIDEO mode they are not compressed by DSC and are passed as is.
@@ -603,7 +621,7 @@ void dsi_link_clk_disable_v2(struct msm_dsi_host *msm_host)
 static unsigned long
 dsi_adjust_pclk_for_compression(const struct drm_display_mode *mode,
 				const struct drm_dsc_config *dsc,
-				bool is_bonded_dsi)
+				bool is_bonded_dsi, unsigned int link_bpp)
 {
 	int hdisplay, new_hdisplay, new_htotal;
 
@@ -618,7 +636,7 @@ dsi_adjust_pclk_for_compression(const struct drm_display_mode *mode,
 		hdisplay /= 2;
 
 	new_hdisplay = DIV_ROUND_UP(hdisplay * drm_dsc_get_bpp_int(dsc),
-				    dsc->bits_per_component * 3);
+				    link_bpp);
 
 	if (is_bonded_dsi)
 		new_hdisplay *= 2;
@@ -628,15 +646,24 @@ dsi_adjust_pclk_for_compression(const struct drm_display_mode *mode,
 	return mult_frac(mode->clock * 1000u, new_htotal, mode->htotal);
 }
 
-static unsigned long dsi_get_pclk_rate(const struct drm_display_mode *mode,
-		const struct drm_dsc_config *dsc, bool is_bonded_dsi)
+static unsigned long dsi_get_pclk_rate(struct msm_dsi_host *msm_host,
+		const struct drm_display_mode *mode, bool is_bonded_dsi)
 {
+	const struct drm_dsc_config *dsc = msm_host->dsc;
 	unsigned long pclk_rate;
+	unsigned int link_bpp;
 
 	pclk_rate = mode->clock * 1000u;
 
-	if (dsc)
-		pclk_rate = dsi_adjust_pclk_for_compression(mode, dsc, is_bonded_dsi);
+	if (dsc) {
+		if (msm_host->mode_flags & MIPI_DSI_MODE_VIDEO)
+			link_bpp = dsc->bits_per_component * 3;
+		else
+			link_bpp = mipi_dsi_pixel_format_to_bpp(msm_host->format);
+
+		pclk_rate = dsi_adjust_pclk_for_compression(mode, dsc, is_bonded_dsi,
+							    link_bpp);
+	}
 
 	/*
 	 * For bonded DSI mode, the current DRM mode has the complete width of the
@@ -656,7 +683,7 @@ unsigned long dsi_byte_clk_get_rate(struct mipi_dsi_host *host, bool is_bonded_d
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
 	u8 lanes = msm_host->lanes;
 	u32 bpp = mipi_dsi_pixel_format_to_bpp(msm_host->format);
-	unsigned long pclk_rate = dsi_get_pclk_rate(mode, msm_host->dsc, is_bonded_dsi);
+	unsigned long pclk_rate = dsi_get_pclk_rate(msm_host, mode, is_bonded_dsi);
 	unsigned long pclk_bpp;
 
 	if (lanes == 0) {
@@ -675,7 +702,7 @@ unsigned long dsi_byte_clk_get_rate(struct mipi_dsi_host *host, bool is_bonded_d
 
 static void dsi_calc_pclk(struct msm_dsi_host *msm_host, bool is_bonded_dsi)
 {
-	msm_host->pixel_clk_rate = dsi_get_pclk_rate(msm_host->mode, msm_host->dsc, is_bonded_dsi);
+	msm_host->pixel_clk_rate = dsi_get_pclk_rate(msm_host, msm_host->mode, is_bonded_dsi);
 	msm_host->byte_clk_rate = dsi_byte_clk_get_rate(&msm_host->base, is_bonded_dsi,
 							msm_host->mode);
 
@@ -817,6 +844,23 @@ bool msm_dsi_host_is_wide_bus_enabled(struct mipi_dsi_host *host)
 					MSM_DSI_6G_VER_MINOR_V2_5_0);
 }
 
+static u32 dsi_trig_ctrl(struct msm_dsi_host *msm_host)
+{
+	const struct msm_dsi_cfg_handler *cfg_hnd = msm_host->cfg_hnd;
+	u32 data = 0;
+
+	/* Always assume dedicated TE pin */
+	data |= DSI_TRIG_CTRL_TE;
+	data |= DSI_TRIG_CTRL_MDP_TRIGGER(TRIGGER_NONE);
+	data |= DSI_TRIG_CTRL_DMA_TRIGGER(TRIGGER_SW);
+	data |= DSI_TRIG_CTRL_STREAM(msm_host->channel);
+	if ((cfg_hnd->major == MSM_DSI_VER_MAJOR_6G) &&
+		(cfg_hnd->minor >= MSM_DSI_6G_VER_MINOR_V1_2))
+		data |= DSI_TRIG_CTRL_BLOCK_DMA_WITHIN_FRAME;
+
+	return data;
+}
+
 static void dsi_ctrl_enable(struct msm_dsi_host *msm_host,
 			struct msm_dsi_phy_shared_timings *phy_shared_timings, struct msm_dsi_phy *phy)
 {
@@ -879,16 +923,7 @@ static void dsi_ctrl_enable(struct msm_dsi_host *msm_host,
 			DSI_CMD_DMA_CTRL_FROM_FRAME_BUFFER |
 			DSI_CMD_DMA_CTRL_LOW_POWER);
 
-	data = 0;
-	/* Always assume dedicated TE pin */
-	data |= DSI_TRIG_CTRL_TE;
-	data |= DSI_TRIG_CTRL_MDP_TRIGGER(TRIGGER_NONE);
-	data |= DSI_TRIG_CTRL_DMA_TRIGGER(TRIGGER_SW);
-	data |= DSI_TRIG_CTRL_STREAM(msm_host->channel);
-	if ((cfg_hnd->major == MSM_DSI_VER_MAJOR_6G) &&
-		(cfg_hnd->minor >= MSM_DSI_6G_VER_MINOR_V1_2))
-		data |= DSI_TRIG_CTRL_BLOCK_DMA_WITHIN_FRAME;
-	dsi_write(msm_host, REG_DSI_TRIG_CTRL, data);
+	dsi_write(msm_host, REG_DSI_TRIG_CTRL, dsi_trig_ctrl(msm_host));
 
 	data = DSI_CLKOUT_TIMING_CTRL_T_CLK_POST(phy_shared_timings->clk_post) |
 		DSI_CLKOUT_TIMING_CTRL_T_CLK_PRE(phy_shared_timings->clk_pre);
@@ -1877,6 +1912,30 @@ static int dsi_host_parse_lane_data(struct msm_dsi_host *msm_host,
 	return -EINVAL;
 }
 
+/*
+ * DSC 1.2 picks the first line's extra bits by the slice height (the DSC 1.2
+ * model's rule, RGB 4:4:4), where the helper's table holds one value.
+ */
+static u8 dsi_dsc_1_2_first_line_bpg_offset(const struct drm_dsc_config *dsc)
+{
+	unsigned int bpp = drm_dsc_get_bpp_int(dsc);
+	unsigned int uncompressed_bpg_rate = (3 * bpp + 2) * 3;
+	u8 bpg_offset;
+
+	if (dsc->slice_height < 8)
+		bpg_offset = 2 * (dsc->slice_height - 1);
+	else if (dsc->slice_height < 20)
+		bpg_offset = 12;
+	else if (dsc->slice_height <= 30)
+		bpg_offset = 13;
+	else if (dsc->slice_height < 42)
+		bpg_offset = 14;
+	else
+		bpg_offset = 15;
+
+	return min_t(unsigned int, bpg_offset, uncompressed_bpg_rate - 3 * bpp);
+}
+
 static int dsi_populate_dsc_params(struct msm_dsi_host *msm_host, struct drm_dsc_config *dsc)
 {
 	int ret;
@@ -1910,11 +1969,30 @@ static int dsi_populate_dsc_params(struct msm_dsi_host *msm_host, struct drm_dsc
 	drm_dsc_set_const_params(dsc);
 	drm_dsc_set_rc_buf_thresh(dsc);
 
-	/* DPU supports only pre-SCR panels */
-	ret = drm_dsc_setup_rc_params(dsc, DRM_DSC_1_1_PRE_SCR);
+	/*
+	 * A DSC 1.2 panel gets the 1.2 parameter set, as the downstream driver
+	 * and the bootloader program it; with the pre-SCR set a 1.2 decoder
+	 * showed slice errors in busy pictures. A 1.1 panel is pre-SCR.
+	 */
+	if (dsc->dsc_version_minor == 2)
+		ret = drm_dsc_setup_rc_params(dsc, DRM_DSC_1_2_444);
+	else
+		ret = drm_dsc_setup_rc_params(dsc, DRM_DSC_1_1_PRE_SCR);
 	if (ret) {
 		DRM_DEV_ERROR(&msm_host->pdev->dev, "could not find DSC RC parameters\n");
 		return ret;
+	}
+
+	if (dsc->dsc_version_minor == 2) {
+		dsc->first_line_bpg_offset = dsi_dsc_1_2_first_line_bpg_offset(dsc);
+	} else if (dsc->bits_per_component == 10 && drm_dsc_get_bpp_int(dsc) == 8) {
+		/*
+		 * The helper follows VESA DSC 1.1 Table E-5 (range_max_qp[0] =
+		 * 4 at 10 bpc, 8 bpp); the DSC model's pre-SCR configuration,
+		 * which panel decoders and the downstream driver follow, uses
+		 * 8.
+		 */
+		dsc->rc_range_params[0].range_max_qp = 8;
 	}
 
 	dsc->initial_scale_value = drm_dsc_initial_scale_value(dsc);
@@ -2133,6 +2211,105 @@ int msm_dsi_host_modeset_init(struct mipi_dsi_host *host,
 	return 0;
 }
 
+/*
+ * Called at bind on a display handed over as the bootloader runs it. A
+ * controller still sending the bootloader's video stream needs its link
+ * clocks, which until now only the boot framebuffer holds: the host takes
+ * them, and its power, until its first power-on, which takes the stream over
+ * or restarts the link.
+ */
+void msm_dsi_host_hold_boot_stream(struct mipi_dsi_host *host)
+{
+	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+	struct device *dev = &msm_host->pdev->dev;
+	u32 ctrl;
+
+	if (pm_runtime_resume_and_get(dev))
+		return;
+
+	ctrl = dsi_read(msm_host, REG_DSI_CTRL);
+	if ((ctrl & DSI_CTRL_ENABLE) && (ctrl & DSI_CTRL_VID_MODE_EN) &&
+	    !msm_host->cfg_hnd->ops->link_clk_enable(msm_host)) {
+		msm_host->boot_stream = true;
+		return;
+	}
+
+	pm_runtime_put(dev);
+}
+
+void msm_dsi_host_drop_boot_stream(struct mipi_dsi_host *host)
+{
+	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+
+	if (!msm_host->boot_stream)
+		return;
+
+	msm_host->boot_stream = false;
+	msm_host->cfg_hnd->ops->link_clk_disable(msm_host);
+	pm_runtime_put(&msm_host->pdev->dev);
+}
+
+/*
+ * The stream the bootloader started is taken over only as the mode this
+ * power-on is for: the link clocks at the rates that mode gets, as many
+ * lines to a frame, and the controller still sending. Anything else restarts
+ * the link.
+ */
+/*
+ * A bootloader's PLL runs at the rate it computed for the mode, which a mode
+ * clock in kHz may not give to the PLL's last fractional step: the stream
+ * fits when its link clocks are within 1/8192 of the mode's.
+ */
+static bool dsi_boot_clk_fits(struct clk *clk, unsigned long rate)
+{
+	unsigned long running = clk_get_rate(clk);
+
+	return rate && abs_diff(running, rate) <= rate / 8192;
+}
+
+static bool dsi_boot_stream_fits(struct msm_dsi_host *msm_host)
+{
+	u32 ctrl = dsi_read(msm_host, REG_DSI_CTRL);
+	u32 total = dsi_read(msm_host, REG_DSI_TOTAL);
+
+	return (msm_host->mode_flags & MIPI_DSI_MODE_VIDEO) &&
+	       (ctrl & DSI_CTRL_ENABLE) && (ctrl & DSI_CTRL_VID_MODE_EN) &&
+	       (total & DSI_TOTAL_V_TOTAL__MASK) >> DSI_TOTAL_V_TOTAL__SHIFT ==
+			msm_host->mode->vtotal - 1 &&
+	       dsi_boot_clk_fits(msm_host->byte_clk, msm_host->byte_clk_rate) &&
+	       dsi_boot_clk_fits(msm_host->pixel_clk, msm_host->pixel_clk_rate);
+}
+
+bool msm_dsi_host_holds_boot_stream(struct mipi_dsi_host *host)
+{
+	return to_msm_dsi_host(host)->boot_stream;
+}
+
+/* Whether the coming power-on takes the bootloader's stream over. */
+bool msm_dsi_host_boot_stream_fits(struct mipi_dsi_host *host, bool is_bonded_dsi)
+{
+	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+
+	return msm_host->boot_stream &&
+	       !msm_host->cfg_hnd->ops->calc_clk_rate(msm_host, is_bonded_dsi) &&
+	       dsi_boot_stream_fits(msm_host);
+}
+
+/*
+ * With its source stopped, the controller stops sending the bootloader's
+ * stream and lets go of the link clocks: the link restarts at power-on.
+ */
+void msm_dsi_host_end_boot_stream(struct mipi_dsi_host *host)
+{
+	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+
+	if (!msm_host->boot_stream)
+		return;
+
+	dsi_ctrl_disable(msm_host);
+	msm_dsi_host_drop_boot_stream(host);
+}
+
 int msm_dsi_host_register(struct mipi_dsi_host *host)
 {
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
@@ -2142,9 +2319,16 @@ int msm_dsi_host_register(struct mipi_dsi_host *host)
 	if (!msm_host->registered) {
 		host->dev = &msm_host->pdev->dev;
 		host->ops = &dsi_host_ops;
+		/*
+		 * Before the registration: it can probe the panel, bind the
+		 * display and power the link on before it returns.
+		 */
+		msm_host->splash = true;
 		ret = mipi_dsi_host_register(host);
-		if (ret)
+		if (ret) {
+			msm_host->splash = false;
 			return ret;
+		}
 
 		msm_host->registered = true;
 	}
@@ -2389,6 +2573,8 @@ void msm_dsi_host_reset_phy(struct mipi_dsi_host *host)
 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
 
 	DBG("");
+	if (msm_host->splash)
+		return;
 	dsi_write(msm_host, REG_DSI_PHY_RESET, DSI_PHY_RESET_RESET);
 	/* Make sure fully reset */
 	wmb();
@@ -2420,6 +2606,28 @@ void msm_dsi_host_get_phy_clk_req(struct mipi_dsi_host *host,
 	else
 		clk_req->bitclk_rate = msm_host->byte_clk_rate * 8;
 	clk_req->escclk_rate = msm_host->esc_clk_rate;
+
+	/*
+	 * Decided here, before the PHY is enabled, for the PHY and for the
+	 * power-on that follows. A link that restarts gets its clocks back
+	 * first, for the PLL to stop and start under them as on any enable.
+	 */
+	if (msm_host->boot_stream) {
+		host->boot_stream = dsi_boot_stream_fits(msm_host);
+		if (!host->boot_stream)
+			msm_dsi_host_drop_boot_stream(host);
+	}
+	/*
+	 * A stream taken over keeps the rates it runs at: setting the mode's,
+	 * a few ppm off, reprogrammed the running PLL under the link.
+	 */
+	if (host->boot_stream) {
+		msm_host->byte_clk_rate = clk_get_rate(msm_host->byte_clk);
+		msm_host->pixel_clk_rate = clk_get_rate(msm_host->pixel_clk);
+		clk_req->bitclk_rate = msm_host->byte_clk_rate *
+				       (msm_host->cphy_mode ? 7 : 8);
+	}
+	clk_req->boot_stream = host->boot_stream;
 }
 
 void msm_dsi_host_enable_irq(struct mipi_dsi_host *host)
@@ -2487,6 +2695,33 @@ static void msm_dsi_sfpb_config(struct msm_dsi_host *msm_host, bool enable)
 			SFPB_GPREG_MASTER_PORT_EN(en));
 }
 
+/*
+ * The link runs the bootloader's video stream and goes on running it: of the
+ * controller's setup only what commands and error reports need is written.
+ * The stream's own settings stay the bootloader's until the next power-on.
+ */
+static void dsi_ctrl_take_over(struct msm_dsi_host *msm_host)
+{
+	dsi_write(msm_host, REG_DSI_CMD_DMA_CTRL,
+			DSI_CMD_DMA_CTRL_FROM_FRAME_BUFFER |
+			DSI_CMD_DMA_CTRL_LOW_POWER);
+	dsi_write(msm_host, REG_DSI_TRIG_CTRL, dsi_trig_ctrl(msm_host));
+
+	/* What the bootloader left unread is not this host's error. */
+	dsi_clk_status(msm_host);
+	dsi_fifo_status(msm_host);
+	dsi_ack_err_status(msm_host);
+	dsi_timeout_status(msm_host);
+	dsi_status(msm_host);
+	dsi_dln0_phy_err(msm_host);
+	msm_host->err_work_state = 0;
+
+	/* allow only ack-err-status to generate interrupt */
+	dsi_write(msm_host, REG_DSI_ERR_INT_MASK0, 0x13ff3fe0);
+
+	dsi_intr_ctrl(msm_host, DSI_IRQ_MASK_ERROR, 1);
+}
+
 int msm_dsi_host_power_on(struct mipi_dsi_host *host,
 			struct msm_dsi_phy_shared_timings *phy_shared_timings,
 			bool is_bonded_dsi, struct msm_dsi_phy *phy)
@@ -2531,8 +2766,20 @@ int msm_dsi_host_power_on(struct mipi_dsi_host *host,
 	}
 
 	dsi_timing_setup(msm_host, is_bonded_dsi);
-	dsi_sw_reset(msm_host);
-	dsi_ctrl_enable(msm_host, phy_shared_timings, phy);
+	if (host->boot_stream) {
+		msm_host->splash = false;
+		dsi_ctrl_take_over(msm_host);
+		/* The link clocks and the power are this power-on's from here. */
+		msm_dsi_host_drop_boot_stream(host);
+	} else {
+		if (msm_host->splash) {
+			msm_host->splash = false;
+			dsi_write(msm_host, REG_DSI_CLK_CTRL, DSI_CLK_CTRL_ENABLE_CLKS);
+		} else {
+			dsi_sw_reset(msm_host);
+		}
+		dsi_ctrl_enable(msm_host, phy_shared_timings, phy);
+	}
 
 	msm_host->power_on = true;
 	mutex_unlock(&msm_host->dev_mutex);
@@ -2576,6 +2823,7 @@ int msm_dsi_host_power_off(struct mipi_dsi_host *host)
 	DBG("-");
 
 	msm_host->power_on = false;
+	host->boot_stream = false;
 
 unlock_ret:
 	mutex_unlock(&msm_host->dev_mutex);

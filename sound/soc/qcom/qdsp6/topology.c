@@ -318,24 +318,18 @@ audioreach_get_module_priv_data(const struct snd_soc_tplg_private *private)
 		array_size = le32_to_cpu(mod_array->size);
 
 		if (le32_to_cpu(mod_array->type) == SND_SOC_AR_TPLG_MODULE_CFG_TYPE) {
-			struct audioreach_module_priv_data *pdata;
-			u32 nwords;
+			/*
+			 * The size covers the header and the parameter records
+			 * (uapi snd_ar_tokens.h; audioreach.c subtracts the
+			 * header again). 7.3.x stable reads it as the data size
+			 * only, which rejects a config array at the end of the
+			 * private data: keep perpetua's reading.
+			 */
+			if (array_size <= sizeof(struct audioreach_module_priv_data) ||
+			    array_size > le32_to_cpu(private->size) - sz)
+				return NULL;
 
-			/* size is the byte count of the __le32 data[] */
-			nwords = array_size / sizeof(__le32);
-
-			/* the blob must lie within the private data */
-			if (sizeof(*pdata) + (u64)array_size >
-			    le32_to_cpu(private->size) - sz)
-				return ERR_PTR(-EINVAL);
-
-			pdata = kzalloc_flex(*pdata, data, nwords);
-			if (!pdata)
-				return ERR_PTR(-ENOMEM);
-
-			memcpy(pdata, ((u8 *)private->data + sz),
-			       struct_size(pdata, data, nwords));
-			return pdata;
+			return kmemdup((u8 *)private->data + sz, array_size, GFP_KERNEL);
 		}
 
 		/* a zero size would never advance the walk */
@@ -588,7 +582,7 @@ static struct audioreach_module *audioreach_parse_common_tokens(struct q6apm *ap
 		mod->max_ip_port = max_ip_port;
 		mod->max_op_port = max_op_port;
 		mod->src_mod_inst_id = src_mod_inst_id;
-		for (pn = 0; pn < mod->max_op_port; pn++) {
+		for (pn = 0; pn < AR_MAX_MOD_LINKS; pn++) {
 			if (src_mod_op_port_id[pn] && dst_mod_inst_id[pn] &&
 			    dst_mod_ip_port_id[pn]) {
 				mod->src_mod_op_port_id[id] = src_mod_op_port_id[pn];
@@ -774,6 +768,7 @@ static int audioreach_widget_i2s_module_load(struct audioreach_module *mod,
 	return 0;
 }
 
+/* The Audio IF and the TDM endpoints take the same TDM framing tokens. */
 static int audioreach_widget_audio_if_module_load(struct audioreach_module *mod,
 						  const struct snd_soc_tplg_vendor_array *mod_array)
 {
@@ -791,6 +786,9 @@ static int audioreach_widget_audio_if_module_load(struct audioreach_module *mod,
 			break;
 		case AR_TKN_U32_MODULE_FMT_DATA:
 			mod->data_format = val;
+			break;
+		case AR_TKN_U32_MODULE_HW_IF_TYPE:
+			mod->hw_interface_type = val;
 			break;
 		case AR_TKN_U16_MODULE_SYNC_SRC:
 			if (val > U16_MAX)
@@ -926,6 +924,8 @@ static int audioreach_widget_load_buffer(struct snd_soc_component *component,
 		break;
 	case MODULE_ID_AUDIO_IF_SINK:
 	case MODULE_ID_AUDIO_IF_SOURCE:
+	case MODULE_ID_TDM_SINK:
+	case MODULE_ID_TDM_SOURCE:
 		ret = audioreach_widget_audio_if_module_load(mod, mod_array);
 		if (ret)
 			return ret;

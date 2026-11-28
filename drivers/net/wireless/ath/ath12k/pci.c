@@ -1552,6 +1552,7 @@ static int ath12k_pci_probe(struct pci_dev *pdev,
 	}
 
 	ab->dev = &pdev->dev;
+	ab->suspend_keeps_link = pci_find_host_bridge(pdev->bus)->suspend_keeps_link;
 	ab_pci = ath12k_pci_priv(ab);
 	ab_pci->dev_id = pci_dev->device;
 	ab_pci->ab = ab;
@@ -1795,6 +1796,15 @@ static __maybe_unused int ath12k_pci_pm_suspend_late(struct device *dev)
 	if (ret)
 		ath12k_warn(ab, "failed to late suspend core: %d\n", ret);
 
+	/*
+	 * Suspended into wake-on-WLAN on a host that keeps the link, the chip
+	 * stays in D0 with MHI in M3, as on the vendor stack: saving the state
+	 * keeps the PCI core from putting it and its root port into D3hot.
+	 */
+	if (!ret && (ath12k_wow_d0 >= 0 ? ath12k_wow_d0 : ab->suspend_keeps_link) && /* DRV-DEBUG */
+	    ath12k_core_wow_suspended(ab))
+		pci_save_state(to_pci_dev(dev));
+
 	return ret;
 }
 
@@ -1843,6 +1853,7 @@ int ath12k_pci_register_driver(const enum ath12k_device_family device_id,
 	pci_driver->remove = ath12k_pci_remove;
 	pci_driver->shutdown = ath12k_pci_shutdown;
 	pci_driver->driver.pm = &ath12k_pci_pm_ops;
+	pci_driver->dev_groups = ath12k_mac_groups;
 
 	return pci_register_driver(pci_driver);
 }
